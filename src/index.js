@@ -12289,6 +12289,11 @@ async function listarAnimeAv1Home(seccion, origin) {
     if (mid != null && num != null) {
       back = 'https://cdn.animeav1.com/screenshots/' + mid + '/' + num + '.jpg';
     }
+  // backdrop = thumbnail del anime (no del episodio)
+    var backdrop = null;
+    if (mid != null && String(mid).match(/^\d+$/)) {
+      backdrop = 'https://cdn.animeav1.com/thumbnails/' + mid + '.jpg';
+    }
     var tituloMedia = media.title || slug;
     var titulo = num != null ? (tituloMedia + ' — Episodio ' + num) : tituloMedia;
     var formato = detectarFormatoAnime(tituloMedia, (media.category && media.category.name) || '', slug);
@@ -12304,6 +12309,7 @@ async function listarAnimeAv1Home(seccion, origin) {
       link: ANIMEAV1_BASE + '/media/' + slug + (num != null ? '/' + num : ''),
       portada: portada,
       back_img: back,
+      backdrop: backdrop,   // ← NUEVO
       still: back,
       publishedAt: ep.publishedAt || ep.createdAt || null,
       commentsCount: ep.commentsCount != null ? ep.commentsCount : null,
