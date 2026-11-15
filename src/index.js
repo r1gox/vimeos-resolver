@@ -2844,7 +2844,9 @@ async function handleProxy(request, targetUrl) {
   var host = '';
   try { host = new URL(targetUrl).hostname || ''; } catch (eH) {}
 
-  // Referers a probar. NUNCA usar s1.vimeos.net / p6.vimeos.zip como Referer principal
+  // Esta rama especial solo se aplica al CDN de MP4Upload.
+  var isMp4Upload = /(^|\.)mp4upload\.com$/i.test(host);
+
   var referers = [];
   var isVimeos = host.indexOf('vimeos') !== -1;
   if (isVimeos) {
@@ -2858,7 +2860,7 @@ async function handleProxy(request, targetUrl) {
     if (refParam) referers.push(refParam);
     if (host) referers.push('https://' + host + '/');
   }
-  // dedupe
+
   var seenR = Object.create(null);
   var refs = [];
   for (var ri = 0; ri < referers.length; ri++) {
@@ -2871,6 +2873,7 @@ async function handleProxy(request, targetUrl) {
 
   var upstream = null;
   var usedRef = refs[0];
+
   for (var ti = 0; ti < refs.length; ti++) {
     usedRef = refs[ti];
     var headers = {
@@ -2878,15 +2881,34 @@ async function handleProxy(request, targetUrl) {
       'Accept': '*/*',
       'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8',
       'Referer': usedRef,
-      'Origin': (function () { try { return new URL(usedRef).origin; } catch (e) { return 'https://vimeos.net'; } })(),
+      'Origin': (function () {
+        try { return new URL(usedRef).origin; }
+        catch (e) { return isMp4Upload ? 'https://www.mp4upload.com' : 'https://vimeos.net'; }
+      })(),
       'Sec-Fetch-Dest': 'empty',
       'Sec-Fetch-Mode': 'cors',
       'Sec-Fetch-Site': 'cross-site'
     };
+
+    // El Roku puede pedir el archivo por fragmentos. Reenviar esos rangos
+    // exactamente como llegan, sin convertirlos en una descarga completa.
+    var range = request.headers.get('Range');
+    var ifRange = request.headers.get('If-Range');
+    var ifModifiedSince = request.headers.get('If-Modified-Since');
+    var ifNoneMatch = request.headers.get('If-None-Match');
+    if (range) headers['Range'] = range;
+    if (ifRange) headers['If-Range'] = ifRange;
+    if (ifModifiedSince) headers['If-Modified-Since'] = ifModifiedSince;
+    if (ifNoneMatch) headers['If-None-Match'] = ifNoneMatch;
+
     try {
-      upstream = await fetchWithTimeout(targetUrl, { headers: headers, redirect: 'follow' }, 18000);
+      upstream = await fetchWithTimeout(targetUrl, {
+        method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: headers,
+        redirect: 'follow'
+      }, 18000);
+
       if (upstream && upstream.status < 400) break;
-      // 403/401: probar otro referer
       if (upstream && (upstream.status === 403 || upstream.status === 401)) continue;
       if (upstream && upstream.status >= 400) continue;
       break;
@@ -2896,9 +2918,52 @@ async function handleProxy(request, targetUrl) {
   }
 
   if (!upstream) {
-    return json({ success: false, error: 'Proxy: sin respuesta del CDN', target: String(targetUrl).slice(0, 120) }, 502);
+    return json({
+      success: false,
+      error: 'Proxy: sin respuesta del CDN',
+      target: String(targetUrl).slice(0, 120)
+    }, 502);
   }
 
+  // MP4Upload: respuesta en streaming. No usar arrayBuffer() aquí:
+  // hacerlo obliga al Worker a descargar todo el video antes de responder.
+  if (isMp4Upload) {
+    var hMp4 = Object.assign({}, corsHeaders(), {
+      'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Range, If-Range, If-Modified-Since, If-None-Match, Content-Type',
+      'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, ETag, Last-Modified'
+    });
+
+    var copyHeaders = [
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'etag',
+      'last-modified',
+      'content-disposition'
+    ];
+    for (var ci = 0; ci < copyHeaders.length; ci++) {
+      var headerName = copyHeaders[ci];
+      var headerValue = upstream.headers.get(headerName);
+      if (headerValue) {
+        hMp4[headerName.split('-').map(function (part) {
+          return part.charAt(0).toUpperCase() + part.slice(1);
+        }).join('-')] = headerValue;
+      }
+    }
+
+    return new Response(
+      request.method === 'HEAD' ? null : upstream.body,
+      {
+        status: upstream.status,
+        headers: hMp4
+      }
+    );
+  }
+
+  // Flujo original para los demás proveedores (HLS/Vimeos/etc.).
   var ct = (upstream.headers.get('content-type') || '').toLowerCase();
   var buf = await upstream.arrayBuffer();
   var isM3u8 = ct.indexOf('mpegurl') !== -1 || ct.indexOf('m3u8') !== -1 ||
@@ -2923,7 +2988,6 @@ async function handleProxy(request, targetUrl) {
     }
   }
 
-  // Si el CDN devolvió 403 HTML, avisar claro
   if (upstream.status >= 400) {
     var snip = '';
     try { snip = new TextDecoder().decode(buf).slice(0, 120); } catch (eS) {}
@@ -2935,7 +2999,7 @@ async function handleProxy(request, targetUrl) {
       referer: usedRef,
       direct_url: targetUrl,
       headers: { Referer: 'https://vimeos.net/', Origin: 'https://vimeos.net' },
-      hint: 'El CDN de Vimeos bloquea el proxy (IPs Cloudflare). Usa direct_url con header Referer: https://vimeos.net/ en el player nativo, o reproduce el embed en iframe.',
+      hint: 'El CDN bloqueó la solicitud. Comprueba el Referer o usa la URL directa si el reproductor permite enviar headers.',
       body: snip
     }, 502);
   }
@@ -2949,6 +3013,7 @@ async function handleProxy(request, targetUrl) {
   if (upstream.headers.get('content-range')) h['Content-Range'] = upstream.headers.get('content-range');
   return new Response(buf, { status: upstream.status, headers: h });
 }
+
 
 /** HEAD/GET ligero para estado HLS (evita descargar cuerpos enormes) */
 async function checkHlsStatus(streamUrl, referer) {
