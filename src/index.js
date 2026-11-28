@@ -592,7 +592,7 @@ var REPRODUCTORES_BLOQUEADOS = [
   'lamovie.org', 'lamovie', 'youtube.com', 'youtu.be',
   'youtube-nocookie', 'example.com',
   'sblongvu', 'sbfull', 'fembed', '4shared',
-  'oembed', 'wp-json', 'hackstore.fo', 'hackstore'
+  'oembed', 'wp-json', 'hackstore.fo', 'hackstore.is', 'hackstore'
 ];
 
 var PALABRAS_BLOQUEADAS_BUSQUEDA = ['estrenos', 'populares', 'genero', 'categoria', 'pagina'];
@@ -4252,13 +4252,14 @@ function limpiarTexto(txt) {
   return s.replace(/\s+/g, ' ').trim();
 }
 
-/** Quita basura de títulos: "Descargar serie", " - Hackstore.fo Oficial...", etc. */
+/** Quita basura de títulos: "Descargar serie", " - Hackstore Oficial...", etc. */
 function limpiarTitulo(txt) {
   if (!txt) return '';
   var t = limpiarTexto(String(txt));
   t = t.replace(/\(\s*\)/g, '').replace(/\[\s*\]/g, '').replace(/\s{2,}/g, ' ').trim();
   // Mojibake ya lo corrige limpiarTexto(); no mapear Ã suelto → Í (rompía textos)
-  t = t.replace(/\s*[-|–—]\s*Hackstore\.fo Oficial.*$/i, '');
+  t = t.replace(/\s*[-|–—]\s*Hackstore\.(?:fo|is)\s+Oficial.*$/i, '');
+  t = t.replace(/\s*[-|–—]\s*Hackstore\s+Oficial.*$/i, '');
   t = t.replace(/\s*[-|–—]\s*Peliculas,?\s*Series y animes.*$/i, '');
   t = t.replace(/\s*[-|–—]\s*Pelisplus.*$/i, '');
   // Prefijos SEO: "VER Acaramelados Online Gratis HD"
@@ -8967,7 +8968,7 @@ function normalizarQueryBusqueda(q) {
 
 
 
-// ========== HACKSTORE API (tmdb.hackstore.fo) ==========
+// ========== HACKSTORE API (tmdb.hackstore.is) ==========
 function hackstoreHeaders() {
   return Object.assign({}, HEADERS, {
     Accept: 'application/json',
@@ -9463,7 +9464,7 @@ async function buscarHackstoreHtml(query, limit) {
   }), 15000);
   var out = [];
   var seen = Object.create(null);
-  var re = /href=["']((?:https?:\/\/(?:www\.)?hackstore\.fo)?\/(peliculas|series|animes)\/([^"'\/?#]+)\/?)["']/gi;
+  var re = /href=["']((?:https?:\/\/(?:www\.)?hackstore\.(?:fo|is))?\/(peliculas|series|animes)\/([^"'\/?#]+)\/?)["']/gi;
   var m;
   while ((m = re.exec(html)) !== null && out.length < limit) {
     var kindPath = m[2].toLowerCase();
@@ -9477,7 +9478,7 @@ async function buscarHackstoreHtml(query, limit) {
     var portada = null;
     var slice = html.slice(Math.max(0, m.index - 400), m.index + 400);
     var im = slice.match(/https:\/\/image\.tmdb\.org\/t\/p\/[^"'\s<>]+/i) ||
-             slice.match(/https:\/\/www\.hackstore\.fo\/wp-content\/uploads\/[^"'\s<>]+/i);
+             slice.match(/https:\/\/www\.hackstore\.(?:fo|is)\/wp-content\/uploads\/[^"'\s<>]+/i);
     if (im) portada = im[0];
     out.push({
       title: slug.replace(/-/g, ' '),
@@ -9535,6 +9536,7 @@ async function hackstoreExtractEmbedsFromHtml(html, pageUrl) {
 
 async function scrapearHackstoreHtml(pageUrl, opts) {
   opts = opts || {};
+  pageUrl = normalizarUrlHackstore(pageUrl);
   var seasonOnly = opts.season ? parseInt(opts.season, 10) : null;
   var episodeOnly = opts.episode ? parseInt(opts.episode, 10) : null;
   var u = String(pageUrl || '').replace(/\/$/, '');
@@ -9590,7 +9592,7 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
     var serieUrl = HACKSTORE_BASE + '/' + kindPath + '/' + slug + '/';
     var serieHtml = await fetchText(serieUrl, Object.assign({}, HEADERS, { Referer: HACKSTORE_BASE + '/' }), 15000);
     var want = new RegExp(seasonOnly + 'x' + episodeOnly + '(?:/|"|$)', 'i');
-    var epLinks = serieHtml.match(/https?:\/\/(?:www\.)?hackstore\.fo\/episodio\/[^"'\s<>]+/gi) || [];
+    var epLinks = serieHtml.match(/https?:\/\/(?:www\.)?hackstore\.(?:fo|is)\/episodio\/[^"'\s<>]+/gi) || [];
     for (var ei = 0; ei < epLinks.length; ei++) {
       if (want.test(epLinks[ei])) {
         return await scrapearHackstoreHtml(epLinks[ei], {});
@@ -9624,7 +9626,7 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
 
   var temporadas = [];
   if (tipo !== 'Pelicula') {
-    var epLinks2 = html.match(/https?:\/\/(?:www\.)?hackstore\.fo\/episodio\/([^"'\/\s<>]+)/gi) || [];
+    var epLinks2 = html.match(/https?:\/\/(?:www\.)?hackstore\.(?:fo|is)\/episodio\/([^"'\/\s<>]+)/gi) || [];
     var bySeason = Object.create(null);
     for (var j = 0; j < epLinks2.length; j++) {
       var fullEp = epLinks2[j];
@@ -9680,6 +9682,7 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
   return detalle;
 }
 async function scrapearHackstoreEpisodio(pageUrl) {
+  pageUrl = normalizarUrlHackstore(pageUrl);
   var slug = null;
   var m = String(pageUrl || '').match(/\/(?:episodio|series|animes|peliculas)\/([^\/\?#]+)/i);
   if (m) slug = decodeURIComponent(m[1]);
@@ -9702,9 +9705,19 @@ async function scrapearHackstoreEpisodio(pageUrl) {
     descargas: dls
   };
 }
+
+/** Normaliza host viejo hackstore.fo → .is */
+function normalizarUrlHackstore(url) {
+  if (!url) return url;
+  return String(url)
+    .replace(/https?:\/\/(?:www\.)?hackstore\.fo/gi, HACKSTORE_BASE)
+    .replace(/https?:\/\/tmdb\.hackstore\.fo/gi, HACKSTORE_API);
+}
+
 async function scrapearHackstore(pageUrl, opts) {
   opts = opts || {};
-  // API muerta (tmdb.hackstore.fo → 404): intentar API y si falla, HTML
+  pageUrl = normalizarUrlHackstore(pageUrl);
+  // API puede fallar (tmdb.hackstore.is): intentar API y si falla, HTML
   try {
     return await scrapearHackstoreApi(pageUrl, opts);
   } catch (eApi) {
@@ -10900,7 +10913,7 @@ async function listarHackstoreCatalogo(seccion, filtro, page, origin) {
 
   var items = [];
   var seen = Object.create(null);
-  var re = /href=["']((?:https?:\/\/(?:www\.)?hackstore\.fo)?(\/?(?:peliculas|series|animes)\/([^"'\/?#]+))\/?)["']/gi;
+  var re = /href=["']((?:https?:\/\/(?:www\.)?hackstore\.(?:fo|is))?(\/?(?:peliculas|series|animes)\/([^"'\/?#]+))\/?)["']/gi;
   var m;
   while ((m = re.exec(html)) !== null) {
     var kindPath = (m[2].match(/peliculas|series|animes/i) || [''])[0].toLowerCase();
@@ -10917,7 +10930,7 @@ async function listarHackstoreCatalogo(seccion, filtro, page, origin) {
     var anchorTag = anchorEnd > 0 ? sliceAfter.slice(0, anchorEnd + 1) : '';
     var portada = null;
     var im = sliceAfter.match(/https:\/\/image\.tmdb\.org\/t\/p\/[^"'\s<>]+/i) ||
-             sliceAfter.match(/https:\/\/(?:www\.)?hackstore\.fo\/wp-content\/uploads\/[^"'\s<>]+/i);
+             sliceAfter.match(/https:\/\/(?:www\.)?hackstore\.(?:fo|is)\/wp-content\/uploads\/[^"'\s<>]+/i);
     if (im) portada = im[0];
     var titulo = '';
     var tmA = anchorTag.match(/title=["']([^"']+)["']/i);
@@ -10933,7 +10946,7 @@ async function listarHackstoreCatalogo(seccion, filtro, page, origin) {
     if (!titulo || titulo.length < 2) titulo = slug.replace(/-/g, ' ');
     titulo = titulo.replace(/\s*[-–|]\s*Hackstore.*$/i, '').trim();
     titulo = titulo.replace(/\s*Descargar\s+Espa\S*ol.*/i, '').trim();
-    if (/hackstore\.fo/i.test(titulo) || /^oficial$/i.test(titulo)) {
+    if (/hackstore\.(?:fo|is)/i.test(titulo) || /^oficial$/i.test(titulo)) {
       titulo = slug.replace(/-/g, ' ');
     }
     items.push({
