@@ -31,7 +31,7 @@ var HEADERS = {
 
 var LAMOVIE_API = 'https://lamovie.org/wp-api/v1';
 var LAMOVIE_BASE = 'https://lamovie.org';
-var HACKSTORE_BASE = 'https://www.hackstore.fo';
+var HACKSTORE_BASE = 'https://www.hackstore.is';
 var HACKSTORE_API = 'https://tmdb.hackstore.fo';
 var HACKSTORE_TMDB_IMG = 'https://image.tmdb.org/t/p/';
 var PELISPLUS_BASE = 'https://www.pelisplushd.la';
