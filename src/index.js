@@ -5510,6 +5510,122 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
         if (hits.length && hits[0].id) tmdbId = hits[0].id;
       }
     }
+    // Si IMDb no resolvió el ID de TMDB, buscar por título y año.
+    if (!tmdbId) {
+      var tituloBusqueda = String(
+        detalle.titulo ||
+        detalle.titulo_original ||
+        detalle.titulo_tmdb ||
+        detalle.name ||
+        ''
+      ).trim();
+
+      // Extraer el año del título: "Zona cero (2026)".
+      var matchYear = tituloBusqueda.match(/\b(19|20)\d{2}\b/);
+      var yearBusqueda = String(
+        detalle.year ||
+        detalle.fecha_estreno ||
+        (matchYear ? matchYear[0] : '')
+      ).match(/\b(19|20)\d{2}\b/);
+
+      yearBusqueda = yearBusqueda ? yearBusqueda[0] : null;
+
+      // Quitar el año del título para buscarlo en TMDB.
+      tituloBusqueda = tituloBusqueda
+        .replace(/\s*[\(\[]?(19|20)\d{2}[\)\]]?\s*/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      var tituloNormalizado = normalizarTituloKey(tituloBusqueda);
+
+      if (tituloBusqueda && tituloNormalizado) {
+        var tiposBusqueda = [mediaType, mediaType === 'tv' ? 'movie' : 'tv'];
+
+        for (var ti = 0; ti < tiposBusqueda.length && !tmdbId; ti++) {
+          var tipoBuscar = tiposBusqueda[ti];
+          var rutaBuscar = tipoBuscar === 'tv' ? 'search/tv' : 'search/movie';
+
+          var parametrosBuscar =
+            'language=es-ES&query=' + encodeURIComponent(tituloBusqueda);
+
+          if (yearBusqueda) {
+            parametrosBuscar += tipoBuscar === 'tv'
+              ? '&first_air_date_year=' + encodeURIComponent(yearBusqueda)
+              : '&year=' + encodeURIComponent(yearBusqueda);
+          }
+
+          var resultadoBuscar = await tmdbJson(
+            rutaBuscar,
+            parametrosBuscar
+          );
+
+          var resultadosBuscar = resultadoBuscar &&
+            Array.isArray(resultadoBuscar.results)
+            ? resultadoBuscar.results
+            : [];
+
+          var mejorResultado = null;
+          var mejorPuntaje = -999;
+
+          for (var ri = 0; ri < resultadosBuscar.length; ri++) {
+            var candidato = resultadosBuscar[ri] || {};
+            var tituloCandidato = normalizarTituloKey(
+              candidato.title || candidato.name || ''
+            );
+
+            if (!tituloCandidato) continue;
+
+            var fechaCandidato =
+              candidato.release_date ||
+              candidato.first_air_date ||
+              '';
+
+            var yearCandidato = fechaCandidato
+              ? String(fechaCandidato).slice(0, 4)
+              : null;
+
+            var puntaje = 0;
+
+            // Coincidencia exacta del título.
+            if (tituloCandidato === tituloNormalizado) {
+              puntaje += 100;
+            } else if (
+              tituloCandidato.indexOf(tituloNormalizado) !== -1 ||
+              tituloNormalizado.indexOf(tituloCandidato) !== -1
+            ) {
+              puntaje += 55;
+            } else {
+              continue;
+            }
+
+            // Dar prioridad al año correcto.
+            if (yearBusqueda && yearCandidato) {
+              if (yearBusqueda === yearCandidato) {
+                puntaje += 100;
+              } else {
+                puntaje -= 80;
+              }
+            }
+
+            if (candidato.poster_path) puntaje += 5;
+            if (candidato.overview) puntaje += 2;
+
+            if (puntaje > mejorPuntaje) {
+              mejorPuntaje = puntaje;
+              mejorResultado = candidato;
+            }
+          }
+
+          // Aceptar solo resultados con coincidencia suficiente.
+          if (mejorResultado && mejorPuntaje >= 80) {
+            tmdbId = mejorResultado.id;
+            mediaType = tipoBuscar;
+          }
+        }
+      }
+    }
+
+    // Si IMDb y la búsqueda por título no encontraron nada, salir.
     if (!tmdbId) return detalle;
     detalle.tmdb_id = detalle.tmdb_id || tmdbId;
 
@@ -7037,8 +7153,8 @@ async function buscarMetaTmdbApi(titulo, tipoHint, yearHint) {
       var release = r.release_date || r.first_air_date || '';
       var candidateYear = release ? String(release).slice(0, 4) : null;
       var score = 0;
-          // Título idéntico (One Piece = One Piece) → base alta siempre
-      if (ct === wantedTitle) {
+      // Título idéntico
+      if (candidateTitle === wantedTitle) {
         score += 200;
       }
 
