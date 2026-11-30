@@ -1620,6 +1620,10 @@ async function handleRequest(request, env) {
         try {
           resultadoPath = await attachTmdbEpisodeBackImgs(resultadoPath);
         } catch (eBackB) {}
+        // Imágenes oficiales TMDB solo para películas/series; no tocar AnimeAV1 ni JKanime.
+        if (String(sidB) !== '4' && String(sidB) !== '5' && !/anime/i.test(String(tipoRuta || resultadoPath.tipo || ''))) {
+          try { resultadoPath = await completarImagenesDetalleConTmdb(resultadoPath, tipoRuta); } catch (eImgTmdb) {}
+        }
         return json(formatearDetalleBasico(resultadoPath, origin, sidB, tipoRuta, slug));
       }
 
@@ -5434,6 +5438,99 @@ function imgTmdb(path, size) {
   return 'https://image.tmdb.org/t/p/' + (size || 'w500') + path;
 }
 
+// Imágenes oficiales de TMDB para el detalle básico (no usar MetaHub).
+// Solo acepta rutas JPG/JPEG/PNG entregadas por TMDB.
+async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
+  if (!detalle || typeof detalle !== 'object') return detalle;
+  var key = __TMDB_KEY__ || null;
+  if (!key) return detalle;
+  var mediaType = /serie|series|tv|anime|dorama/i.test(String(tipoHint || detalle.tipo || '')) ? 'tv' : 'movie';
+  var tmdbId = detalle.tmdb_id || detalle.tmdbId || null;
+  var imdbId = detalle.imdb_id || (detalle.imdb && detalle.imdb.id) || null;
+
+  function tmdbImage(path, size) {
+    if (!path) return null;
+    var value = String(path).trim();
+    if (/^https?:\/\//i.test(value)) {
+      if (!/image\.tmdb\.org\/t\/p\//i.test(value)) return null;
+      return value;
+    }
+    if (!/^\/[A-Za-z0-9_./-]+\.(?:jpe?g|png)$/i.test(value)) return null;
+    return 'https://image.tmdb.org/t/p/' + (size || 'w500') + value;
+  }
+
+  try {
+    // Si solo hay IMDb ID, resolver primero el ID oficial de TMDB.
+    if (!tmdbId && imdbId && /^tt\d+$/i.test(String(imdbId))) {
+      var findUrl = 'https://api.themoviedb.org/3/find/' + encodeURIComponent(String(imdbId)) +
+        '?api_key=' + encodeURIComponent(key) + '&external_source=imdb_id';
+      var findRes = await fetchWithTimeout(findUrl, { headers: { Accept: 'application/json' } }, 8000);
+      if (findRes && findRes.ok) {
+        var found = await findRes.json();
+        var hits = mediaType === 'tv' ? (found.tv_results || []) : (found.movie_results || []);
+        if (!hits.length) {
+          hits = mediaType === 'tv' ? (found.movie_results || []) : (found.tv_results || []);
+          if (hits.length) mediaType = mediaType === 'tv' ? 'movie' : 'tv';
+        }
+        if (hits.length && hits[0].id) tmdbId = hits[0].id;
+      }
+    }
+    if (!tmdbId) return detalle;
+    detalle.tmdb_id = detalle.tmdb_id || tmdbId;
+
+    var detailUrl = 'https://api.themoviedb.org/3/' + mediaType + '/' + encodeURIComponent(String(tmdbId)) +
+      '?api_key=' + encodeURIComponent(key) + '&language=es-ES';
+    var detailRes = await fetchWithTimeout(detailUrl, { headers: { Accept: 'application/json' } }, 8000);
+    var data = detailRes && detailRes.ok ? await detailRes.json() : null;
+
+    var poster = tmdbImage(data && data.poster_path, 'w500');
+    var backdrop = tmdbImage(data && data.backdrop_path, 'w1280');
+    if (!poster || !backdrop) {
+      var imagesUrl = 'https://api.themoviedb.org/3/' + mediaType + '/' + encodeURIComponent(String(tmdbId)) +
+        '/images?api_key=' + encodeURIComponent(key) + '&include_image_language=es,null,en';
+      var imagesRes = await fetchWithTimeout(imagesUrl, { headers: { Accept: 'application/json' } }, 8000);
+      if (imagesRes && imagesRes.ok) {
+        var images = await imagesRes.json();
+        if (!poster && images.posters && images.posters.length) {
+          poster = tmdbImage(images.posters[0].file_path, 'w500');
+        }
+        if (!backdrop && images.backdrops && images.backdrops.length) {
+          backdrop = tmdbImage(images.backdrops[0].file_path, 'w1280');
+        }
+        var logos = Array.isArray(images.logos) ? images.logos : [];
+        if (logos.length) {
+          var logoPath = null;
+          for (var li = 0; li < logos.length; li++) {
+            logoPath = tmdbImage(logos[li].file_path, 'w500');
+            if (logoPath) break;
+          }
+          if (logoPath) detalle.logo = logoPath;
+        }
+      }
+    } else {
+      // También solicitar logos: TMDB los expone en el endpoint /images.
+      var logoUrl = 'https://api.themoviedb.org/3/' + mediaType + '/' + encodeURIComponent(String(tmdbId)) +
+        '/images?api_key=' + encodeURIComponent(key) + '&include_image_language=es,null,en';
+      var logoRes = await fetchWithTimeout(logoUrl, { headers: { Accept: 'application/json' } }, 8000);
+      if (logoRes && logoRes.ok) {
+        var logoData = await logoRes.json();
+        var logoList = Array.isArray(logoData.logos) ? logoData.logos : [];
+        for (var lj = 0; lj < logoList.length; lj++) {
+          var candidateLogo = tmdbImage(logoList[lj].file_path, 'w500');
+          if (candidateLogo) { detalle.logo = candidateLogo; break; }
+        }
+      }
+    }
+    if (poster) {
+      detalle.portada_tmdb = poster;
+      detalle.portada_imdb = poster;
+      detalle.portada = poster;
+    }
+    if (backdrop) detalle.backdrop = backdrop;
+  } catch (e) { /* conservar datos originales si TMDB no responde */ }
+  return detalle;
+}
+
 /** tvymas desactivado — meta sale del scrape de cada página */
 async function buscarMetaTmdb(query) {
   return [];
@@ -7659,6 +7756,31 @@ function formatearDetalleBasico(det, origin, sid, tipoPath, slug) {
   var totalEps = 0;
   for (var tk = 0; tk < temporadas.length; tk++) totalEps += temporadas[tk].episodios || 0;
 
+  // Imágenes del detalle básico: priorizar TMDB y conservar los campos de la fuente.
+  // No generar ni modificar metadatos de AnimeAV1/JKAnime.
+  var imdbIdBasico = det.imdb_id || (det.imdb && det.imdb.id) || null;
+  if (imdbIdBasico != null) imdbIdBasico = String(imdbIdBasico).trim();
+  var imdbValidoBasico = !!(imdbIdBasico && /^tt\d+$/i.test(imdbIdBasico));
+  if (esAnimeBasico) imdbValidoBasico = false;
+  function soloImagenTmdbBasico(value) {
+    var u = String(value || '').trim();
+    if (!/^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(u)) return null;
+    if (!/\.(?:jpe?g|png)(?:\?.*)?$/i.test(u)) return null;
+    return u;
+  }
+  var portadaImdbBasico = esAnimeBasico
+    ? (det.portada_imdb || null)
+    : (soloImagenTmdbBasico(det.portada_tmdb) || soloImagenTmdbBasico(det.portada_imdb) || soloImagenTmdbBasico(det.portada) || soloImagenTmdbBasico(det.portada_fuente_raw));
+  var logoBasico = esAnimeBasico
+    ? (det.logo || det.logo_imdb || null)
+    : (soloImagenTmdbBasico(det.logo_tmdb) || soloImagenTmdbBasico(det.logo) || soloImagenTmdbBasico(det.logo_imdb));
+  var backdropBasico = esAnimeBasico
+    ? (det.backdrop || null)
+    : (soloImagenTmdbBasico(det.backdrop_tmdb) || soloImagenTmdbBasico(det.backdrop));
+  var portadaBasica = esAnimeBasico
+    ? (det.portada || det.portada_fuente_raw || portadaImdbBasico || null)
+    : (portadaImdbBasico || null);
+
   var out = {
     success: true,
     basic: true,
@@ -7669,7 +7791,11 @@ function formatearDetalleBasico(det, origin, sid, tipoPath, slug) {
     slug: sl,
     // meta mínima solo para identificar (la ficha rica va en data-api)
     titulo: det.titulo || det.nombre || null,
-    portada: det.portada || det.portada_fuente_raw || null,
+    portada: portadaBasica,
+    imdb_id: imdbValidoBasico ? imdbIdBasico : (det.imdb_id || null),
+    portada_imdb: portadaImdbBasico,
+    logo: logoBasico,
+    backdrop: backdropBasico,
     url_extract: (sl && sidN) ? (origin + '/' + sidN + '/' + tp + '/' + sl) : (det.url_extract || null),
     url_vid: (sl && sidN) ? (origin + '/' + sidN + '/' + tp + '/b/' + sl) : null,
     // PLAYERS (película / OVA / página con embeds)
