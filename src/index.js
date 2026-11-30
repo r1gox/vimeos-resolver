@@ -7542,6 +7542,11 @@ function formatearDetalleBasico(det, origin, sid, tipoPath, slug) {
   var tp = tipoPath || tipoPathDesdeTipo(det.tipo || det.formato || 'Anime');
   var sl = slug || det.slug || null;
   var reps = Array.isArray(det.reproductores) ? det.reproductores : [];
+  // Mantener intacta la salida de AnimeAV1/JKAnime; las mejoras de títulos
+  // genéricos se aplican únicamente a series que no son anime.
+  var esAnimeBasico = /anime/i.test(String(det.tipo || det.formato || '')) ||
+    /animeav1|jkanime/i.test(String(det.fuente || '')) ||
+    String(sidN) === '4' || String(sidN) === '5';
   var embeds = Array.isArray(det.embeds)
     ? det.embeds
     : reps.map(function (r) {
@@ -7581,14 +7586,18 @@ function formatearDetalleBasico(det, origin, sid, tipoPath, slug) {
             (origin + '/' + sidN + '/' + tp + '/' + sl + '/' + epSn + '/' + en);
           var epTit =
             ep.titulo || ep.nombre || ep.title || ep.name || ep.titulo_episodio || null;
+          if (!esAnimeBasico && epTit && esTituloEpisodioGenerico(epTit, epSn, en)) epTit = null;
           var epBack =
             ep.back_img || ep.still || ep.screenshot || ep.imagen || ep.image || null;
+          var epOverview = ep.overview || ep.descripcion || ep.sinopsis || ep.sipnosis || ep.description || null;
+          if (epOverview) epOverview = String(epOverview).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
           var rowEp = {
             temporada: Number(epSn),
             episodio: Number(en),
             link: link
           };
           if (epTit) rowEp.titulo = epTit;
+          if (epOverview) rowEp.overview = epOverview;
           if (epBack) rowEp.back_img = epBack;
           listaOut.push(rowEp);
         }
@@ -7624,13 +7633,17 @@ function formatearDetalleBasico(det, origin, sid, tipoPath, slug) {
       if (en2 == null) continue;
       var sn2 = e2.temporada != null ? e2.temporada : 1;
       var t2 = e2.titulo || e2.nombre || e2.title || e2.name || e2.titulo_episodio || null;
+      if (!esAnimeBasico && t2 && esTituloEpisodioGenerico(t2, sn2, en2)) t2 = null;
       var b2 = e2.back_img || e2.still || e2.screenshot || e2.imagen || e2.image || null;
+      var ov2 = e2.overview || e2.descripcion || e2.sinopsis || e2.sipnosis || e2.description || null;
+      if (ov2) ov2 = String(ov2).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
       var rowF = {
         temporada: Number(sn2),
         episodio: Number(en2),
         link: e2.link || e2.url || (origin + '/' + sidN + '/' + tp + '/' + sl + '/' + sn2 + '/' + en2)
       };
       if (t2) rowF.titulo = t2;
+      if (ov2) rowF.overview = ov2;
       if (b2) rowF.back_img = b2;
       listaFlat.push(rowF);
     }
