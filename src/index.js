@@ -7764,7 +7764,6 @@ function slimEpisodio(ep) {
   var temporada = ep.temporada != null ? ep.temporada : (ep.season != null ? ep.season : null);
   var episodio = ep.episodio != null ? ep.episodio : (ep.episode != null ? ep.episode : null);
 
-  // Título: solo nombre del capítulo, no "Serie 1x1"
   var titulo = ep.titulo || ep.name || ep.nombre || ep.title || null;
   if (titulo) {
     titulo = String(titulo).trim();
@@ -7777,24 +7776,19 @@ function slimEpisodio(ep) {
     if (!titulo || /^\d+$/.test(titulo)) titulo = null;
   }
 
-  var desc =
-    ep.descripcion || ep.overview || ep.sinopsis || ep.sipnosis || ep.description || null;
-  if (desc) {
-    desc = String(desc).trim();
-    // TVMaze a veces envuelve en <p>...</p>
-    desc = desc.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!desc) desc = null;
+  // Solo overview (no duplicar descripcion/sinopsis)
+  var overview =
+    ep.overview || ep.descripcion || ep.sinopsis || ep.sipnosis || ep.description || null;
+  if (overview) {
+    overview = String(overview).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!overview) overview = null;
   }
 
   var out = {};
   if (temporada != null) out.temporada = temporada;
   if (episodio != null) out.episodio = episodio;
   if (titulo) out.titulo = titulo;
-  if (desc) {
-    out.descripcion = desc;
-    out.overview = desc;
-    out.sinopsis = desc;
-  }
+  if (overview) out.overview = overview;
   if (ep.slug) out.slug = ep.slug;
   if (ep.link) out.link = ep.link;
   if (ep.episode_id != null) out.episode_id = ep.episode_id;
@@ -7807,6 +7801,7 @@ function slimEpisodio(ep) {
     if (u.charAt(0) === '/') return 'https://image.tmdb.org/t/p/w342' + u;
     return u;
   }
+  // Preferir back_img original de la fuente; no pisar
   if (ep.back_img) out.back_img = normBackImg(ep.back_img);
   else if (ep.screenshot) out.back_img = normBackImg(ep.screenshot);
   else if (ep.still || ep.still_path) out.back_img = normBackImg(ep.still || ep.still_path);
@@ -11464,7 +11459,7 @@ async function attachTmdbEpisodeBackImgs(detalle) {
       }
     } catch (_) {}
 
-    // 4) Aplicar
+    // 4) Aplicar (titulo + overview; no tocar back_img si ya existe)
     for (var t = 0; t < temps.length; t++) {
       var lista =
         temps[t].episodios || temps[t].lista || temps[t].capitulos || [];
@@ -11479,39 +11474,42 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         var info = map[sn + 'x' + en] || null;
         if (!info) continue;
 
+        var curTit = ep.titulo || ep.name || ep.nombre || ep.title || '';
         var needsTitle =
-          !ep.titulo ||
-          /^episodio\s*\d+$/i.test(String(ep.titulo).trim()) ||
-          /^episode\s*\d+$/i.test(String(ep.titulo).trim()) ||
-          /^\d+$/.test(String(ep.titulo).trim());
+          !curTit ||
+          /^episodio\s*\d+$/i.test(String(curTit).trim()) ||
+          /^episode\s*\d+$/i.test(String(curTit).trim()) ||
+          /^\d+$/.test(String(curTit).trim());
         if (needsTitle && info.title) {
           ep.titulo = info.title;
-          ep.nombre = ep.nombre || info.title;
-          ep.title = ep.title || info.title;
-          ep.name = ep.name || info.title;
+          ep.nombre = info.title;
+          ep.title = info.title;
+          ep.name = info.title;
         }
 
-        if (!(ep.descripcion || ep.overview || ep.sinopsis || ep.sipnosis) && info.overview) {
-          ep.descripcion = info.overview;
+        // Solo overview (sin descripcion/sinopsis duplicados)
+        if (!ep.overview && info.overview) {
           ep.overview = info.overview;
-          ep.sinopsis = info.overview;
         }
+        // limpiar duplicados si vinieron de un paso anterior
+        if (ep.descripcion) delete ep.descripcion;
+        if (ep.sinopsis) delete ep.sinopsis;
+        if (ep.sipnosis) delete ep.sipnosis;
 
-        if (!ep.back_img && info.still) {
-          ep.back_img = info.still;
-          ep.still = info.still;
-        } else if (!ep.back_img && en) {
-          ep.back_img =
-            'https://episodes.metahub.space/' +
-            imdb +
-            '/' +
-            sn +
-            '/' +
-            en +
-            '/w780.jpg';
-          ep.still = ep.back_img;
-        } else if (ep.back_img && !ep.still) {
-          ep.still = ep.back_img;
+        // back_img: solo si falta
+        if (!ep.back_img) {
+          if (info.still) {
+            ep.back_img = info.still;
+          } else if (en) {
+            ep.back_img =
+              'https://episodes.metahub.space/' +
+              imdb +
+              '/' +
+              sn +
+              '/' +
+              en +
+              '/w780.jpg';
+          }
         }
       }
     }
