@@ -11344,7 +11344,11 @@ async function attachTmdbEpisodeBackImgs(detalle) {
       (detalle.imdb && (detalle.imdb.id || detalle.imdb.imdb_id)) ||
       null;
     if (imdb) imdb = String(imdb).trim();
-    if (corregirMetaEpisodios && (!imdb || !/^tt\d+$/i.test(imdb))) {
+    // Hackstore ya proporciona tmdb_id. No exigir IMDb para consultar TMDB:
+    // ese era el motivo por el que se abandonaba el enriquecimiento antes de usar la API key.
+    var tmdbIdDirecto = detalle.tmdb_id || (detalle.tmdb && detalle.tmdb.id) || null;
+    if (imdb && !/^tt\d+$/i.test(imdb)) imdb = null;
+    if (corregirMetaEpisodios && !imdb && !tmdbIdDirecto) {
       // Algunas fuentes (incluida Hackstore) entregan temporadas pero no imdb_id.
       // Resolver por título/año para poder completar nombres, overview y stills.
       try {
@@ -11361,7 +11365,7 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         }
       } catch (_) {}
     }
-    if (!imdb || !/^tt\d+$/i.test(imdb)) return detalle;
+    if ((!imdb || !/^tt\d+$/i.test(imdb)) && !tmdbIdDirecto) return detalle;
 
     // map["sxe"] = { title, overview, still }
     var map = Object.create(null);
@@ -11477,8 +11481,8 @@ async function attachTmdbEpisodeBackImgs(detalle) {
       }
     } catch (_) {}
 
-    // 2) Cinemeta videos
-    try {
+    // 2) Cinemeta videos (requiere IMDb; si solo hay TMDB ID, se omite)
+    if (imdb && /^tt\d+$/i.test(imdb)) try {
       var url =
         'https://v3-cinemeta.strem.io/meta/series/' + encodeURIComponent(imdb) + '.json';
       var res = await fetch(url, {
@@ -11509,9 +11513,9 @@ async function attachTmdbEpisodeBackImgs(detalle) {
     try {
       var tmdbKey =
         typeof __TMDB_KEY__ !== 'undefined' && __TMDB_KEY__ ? __TMDB_KEY__ : null;
-      var tmdbId = detalle.tmdb_id || (detalle.tmdb && detalle.tmdb.id) || null;
+      var tmdbId = tmdbIdDirecto;
       if (tmdbKey) {
-        if (!tmdbId) {
+        if (!tmdbId && imdb) {
           var findUrl =
             'https://api.themoviedb.org/3/find/' +
             encodeURIComponent(imdb) +
@@ -11590,22 +11594,32 @@ async function attachTmdbEpisodeBackImgs(detalle) {
           ep.nombre = info.title;
           ep.title = info.title;
           ep.name = info.title;
+        } else if (corregirMetaEpisodios && needsTitle) {
+          // No devolver "T1 · E1", "Episodio 1", etc. como si fueran títulos reales.
+          delete ep.titulo;
+          delete ep.nombre;
+          delete ep.title;
+          delete ep.name;
+          delete ep.titulo_episodio;
         }
 
-        // Solo overview (sin descripcion/sinopsis duplicados)
-        if ((!ep.overview || !String(ep.overview).trim()) && info.overview) {
-          ep.overview = info.overview;
-        }
-        // limpiar duplicados si vinieron de un paso anterior
+        // Priorizar la sinopsis obtenida de TMDB/TVMaze; si no hay,
+        // conservar la que ya entregó Hackstore en descripcion/sinopsis.
+        var overviewFuente = ep.overview || ep.descripcion || ep.sinopsis || ep.sipnosis || ep.description || null;
+        if (info.overview) ep.overview = info.overview;
+        else if ((!ep.overview || !String(ep.overview).trim()) && overviewFuente) ep.overview = overviewFuente;
+        if (ep.overview) ep.overview = String(ep.overview).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+        // El formateador final ya expone solo overview; retirar alias duplicados.
         if (ep.descripcion) delete ep.descripcion;
         if (ep.sinopsis) delete ep.sinopsis;
         if (ep.sipnosis) delete ep.sipnosis;
+        if (ep.description) delete ep.description;
 
         // back_img: solo si falta
         if (!ep.back_img) {
           if (info.still) {
             ep.back_img = info.still;
-          } else if (en) {
+          } else if (en && imdb) {
             ep.back_img =
               'https://episodes.metahub.space/' +
               imdb +
