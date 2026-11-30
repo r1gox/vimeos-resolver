@@ -9514,9 +9514,9 @@ function mapHackstoreEmbed(e) {
     lang: idioma,
     language: language,
     lang_code: lang_code,
-    calidad: e.quality || e.calidad || null,
-    host: e.host || null,
-    subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
+    //calidad: e.quality || e.calidad || null,
+    //host: e.host || null,
+    //subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
     tipo: "reproductor",
     fuente: "hackstore"
   };
