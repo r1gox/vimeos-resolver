@@ -174,7 +174,7 @@ async function jkanimeFetch(url, opts) {
 
 
 // ============================================================
-// Meta IMDb vía Cinemeta + Metahub (necesita imdb_id = ttXXXX)
+// Meta IMDb vía Cinemeta; imágenes oficiales vía TMDB (imdb_id = ttXXXX)
 // ============================================================
 var CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 var METAHUB_BASE = 'https://images.metahub.space';
@@ -272,17 +272,10 @@ function normalizarCinemetaMeta(meta, kind) {
     genero: generos.length ? generos.join(', ') : null,
     duracion_texto: meta.runtime || null,
     estado: meta.status || null,
-    portada: metahubPoster(imdbId, 'medium'),
-    portada_imdb: metahubPoster(imdbId, 'medium'),
-    logo_imdb: metahubLogo(imdbId, 'medium'),
-    backdrop: metahubBackground(imdbId, 'medium'),
-    poster_source: 'metahub',
+    // Cinemeta aporta metadatos, pero las imágenes se obtienen exclusivamente de TMDB.
     imdb: {
       id: imdbId,
       rating: rating,
-      portada: metahubPoster(imdbId, 'medium'),
-      logo: metahubLogo(imdbId, 'medium'),
-      backdrop: metahubBackground(imdbId, 'medium'),
       generos: generos,
       duracion_texto: meta.runtime || null,
     },
@@ -385,7 +378,7 @@ async function enriquecerSoloCinemeta(detalle, typeHint) {
   }
   if (meta.estado && !detalle.estado) detalle.estado = meta.estado;
 
-  // Conservar portada de la fuente (animeav1, jk, pelisplus, etc.)
+  // Conservar la portada original de la fuente, pero nunca generar URLs MetaHub.
   var portadaFuente =
     detalle.portada_fuente_raw ||
     (detalle.portada && !esPortadaMetahub(detalle.portada) ? detalle.portada : null) ||
@@ -393,22 +386,13 @@ async function enriquecerSoloCinemeta(detalle, typeHint) {
   if (portadaFuente) detalle.portada_fuente_raw = portadaFuente;
 
   detalle.imdb_id = meta.imdb_id;
-  detalle.portada_imdb = meta.portada_imdb || metahubPoster(imdbId, 'medium');
-  detalle.logo_imdb = meta.logo_imdb || metahubLogo(imdbId, 'medium');
-  detalle.logo = detalle.logo_imdb;
-  detalle.backdrop = meta.backdrop || detalle.backdrop || metahubBackground(imdbId, 'medium');
-  // portada = fuente; portada_imdb = metahub (no duplicar)
-  detalle.portada = portadaFuente || detalle.portada || detalle.portada_imdb;
-  detalle.poster_source = portadaFuente ? String(detalle.fuente || 'fuente') : 'metahub';
+  if (esPortadaMetahub(detalle.portada_imdb)) delete detalle.portada_imdb;
+  if (esPortadaMetahub(detalle.logo_imdb)) delete detalle.logo_imdb;
+  if (esPortadaMetahub(detalle.logo)) delete detalle.logo;
+  if (esPortadaMetahub(detalle.backdrop)) delete detalle.backdrop;
+  if (esPortadaMetahub(detalle.portada)) delete detalle.portada;
+  if (!detalle.portada && portadaFuente) detalle.portada = portadaFuente;
   detalle.imdb = meta.imdb;
-  if (imdbId) {
-    if (!detalle.portada_imdb) detalle.portada_imdb = metahubPoster(imdbId, 'medium');
-    if (!detalle.logo_imdb) {
-      detalle.logo_imdb = metahubLogo(imdbId, 'medium');
-      detalle.logo = detalle.logo_imdb;
-    }
-    if (!detalle.backdrop) detalle.backdrop = metahubBackground(imdbId, 'medium');
-  }
 
   // Descripción: siempre fuente; meta solo si no hay ninguna
   var descSrc = String(detalle.descripcion_fuente || detalle.descripcion || '').trim();
@@ -1642,6 +1626,11 @@ async function handleRequest(request, env) {
       if (resultadoPath) {
         normalizarCamposResultado(resultadoPath);
         resultadoPath = formatearDetalleRespuesta(resultadoPath, origin);
+      }
+      // En la ficha completa, reemplazar portada/logo/backdrop heredados por imágenes oficiales TMDB.
+      // AnimeAV1 y JKanime quedan fuera de este cambio.
+      if (resultadoPath && String(resultadoPath.source_id || '') !== '4' && String(resultadoPath.source_id || '') !== '5' && !/anime/i.test(String(tipoRuta || resultadoPath.tipo || ''))) {
+        try { resultadoPath = await completarImagenesDetalleConTmdb(resultadoPath, tipoRuta); } catch (eFullTmdb) {}
       }
       return json(resultadoPath);
     } catch (err) {
@@ -5442,6 +5431,10 @@ function imgTmdb(path, size) {
 // Acepta tanto TMDB API Key v3 como Read Access Token v4.
 async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
   if (!detalle || typeof detalle !== 'object') return detalle;
+  // Quitar enlaces heredados de MetaHub incluso si falta la clave de TMDB.
+  ['portada', 'portada_imdb', 'logo', 'logo_imdb', 'backdrop', 'portada_tmdb', 'logo_tmdb', 'backdrop_tmdb', 'portada_fuente_raw'].forEach(function (field) {
+    if (esPortadaMetahub(detalle[field])) delete detalle[field];
+  });
   var key = String(__TMDB_KEY__ || '').trim();
   if (!key) return detalle;
 
@@ -8845,12 +8838,12 @@ async function enriquecerDetalleConTmdb(detalle, tipoRuta) {
       if (imdbId) detalle.imdb_id = imdbId;
     }
 
-    // Con id → Cinemeta + Metahub (logo, backdrop, portada, rating)
+    // Con id → Cinemeta para metadatos; imágenes se completan después con TMDB.
     if (detalle.imdb_id) {
       return await enriquecerSoloCinemeta(detalle, tipo);
     }
 
-    // Último recurso: Metahub no aplica sin tt, pero dejamos portada fuente
+    // Sin IMDb ID: conservar los datos e imágenes originales de la fuente.
     return detalle;
   } catch (e) {
     return detalle;
