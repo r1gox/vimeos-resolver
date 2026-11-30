@@ -7019,21 +7019,25 @@ async function aplicarPortadaPreferirFuente(item) {
   }
 
   var raw = item.portada_fuente_raw || null;
+  var esAnimePoster =
+    /anime/i.test(String(item.tipo || '')) ||
+    /animeav1|jkanime/i.test(String(item.fuente || '')) ||
+    String(item.source_id || '') === '4' || String(item.source_id || '') === '5';
+  var portadaWebp = !esAnimePoster && (esPortadaWebp(raw) || esPortadaWebp(item.portada));
 
-  // 1) RAW / thumb primero (en PelisPlus a veces la full es un JPEG de 16 bytes)
-  if (raw) add(raw);
+  // 1) RAW / thumb primero, excepto WebP en series/películas no-anime.
+  if (raw && (!portadaWebp || !esPortadaWebp(raw))) add(raw);
 
   // 2) Versión “full” (sin -thumb)
-  if (raw) {
+  if (raw && (!portadaWebp || !esPortadaWebp(raw))) {
     add(raw.replace(/-thumb\.(jpg|jpeg|png|webp)(\?.*)?$/i, '.$1$2'));
   }
 
-  // 3) portada actual si es de la fuente (no IMDb/TMDB)
-  if (item.portada && !esPortadaImdb(item.portada) && !/image\.tmdb\.org/i.test(String(item.portada))) {
+  // 3) portada actual si es de la fuente (no IMDb/TMDB/WebP)
+  if (item.portada && (!portadaWebp || !esPortadaWebp(item.portada)) && !esPortadaImdb(item.portada) && !/image\.tmdb\.org/i.test(String(item.portada))) {
     add(item.portada);
-    // si la actual es full, probar también thumb
     if (!/-thumb\./i.test(String(item.portada))) {
-      add(String(item.portada).replace(/\.(jpg|jpeg|png|webp)(\?.*)?$/i, '-thumb.$1$2'));
+      add(String(item.portada).replace(/\.(jpg|jpeg|png)(\?.*)?$/i, '-thumb.$1$2'));
     }
   }
 
@@ -7047,7 +7051,13 @@ async function aplicarPortadaPreferirFuente(item) {
     } catch (e) { /* siguiente */ }
   }
 
-  if (item.portada_imdb && esPortadaUrlValida(item.portada_imdb)) {
+  if (portadaWebp && item.portada_tmdb && esPortadaUrlValida(item.portada_tmdb)) {
+    item.portada = item.portada_tmdb;
+    item.poster_source = 'tmdb';
+  } else if (portadaWebp && item.portada_imdb && esPortadaUrlValida(item.portada_imdb)) {
+    item.portada = item.portada_imdb;
+    item.poster_source = 'imdb';
+  } else if (item.portada_imdb && esPortadaUrlValida(item.portada_imdb)) {
     item.portada = item.portada_imdb;
     item.poster_source = 'imdb';
   } else if (item.portada_tmdb && esPortadaUrlValida(item.portada_tmdb)) {
@@ -8155,15 +8165,20 @@ function formatearDetalleRespuesta(item, origin) {
   }
 
   // Preferir portada de la fuente; metahub solo en portada_imdb
-  var portadaFuente =
+  var portadaFuenteRaw =
     item.portada_fuente_raw ||
     (item.portada && !esPortadaMetahub(item.portada) ? item.portada : null) ||
     null;
+  var esAnimePosterFmt =
+    /anime/i.test(String(tipo || '')) ||
+    /animeav1|jkanime/i.test(String(item.fuente || '')) ||
+    String(sid || '') === '4' || String(sid || '') === '5';
+  var portadaFuente = (!esAnimePosterFmt && esPortadaWebp(portadaFuenteRaw)) ? null : portadaFuenteRaw;
   var portada =
     portadaFuente ||
-    (item.portada && !esPortadaMetahub(item.portada) ? item.portada : null) ||
-    item.portada_imdb ||
+    (item.portada && (esAnimePosterFmt || !esPortadaWebp(item.portada)) && !esPortadaMetahub(item.portada) ? item.portada : null) ||
     item.portada_tmdb ||
+    item.portada_imdb ||
     item.portada ||
     null;
   if (portadaFuente && esPortadaMetahub(portada) && portadaFuente) {
@@ -8212,7 +8227,7 @@ function formatearDetalleRespuesta(item, origin) {
     logo: item.logo || item.logo_imdb || null,
     backdrop_fun: item.backdrop_fun || item.backdrop_fuente || null,
     backdrop: item.backdrop || item.backdrop_fun || item.backdrop_fuente || null,
-    portada_fuente_raw: portadaFuente || item.portada_fuente_raw || null,
+    portada_fuente_raw: portadaFuenteRaw || null,
     descripcion: desc,
     year: (function () {
       var al = alinearFechaConYear(item.year, item.fecha_estreno);
@@ -8236,7 +8251,7 @@ function formatearDetalleRespuesta(item, origin) {
     tmdb_id: tmdbId,
     imdb: imdbObj,
     tmdb: tmdbObj,
-    poster_source: (portadaFuente ? String(item.fuente || item.poster_source || 'fuente') : (item.poster_source || null)),
+    poster_source: (portadaFuente ? String(item.fuente || item.poster_source || 'fuente') : (item.poster_source || (!esAnimePosterFmt && portadaFuenteRaw && esPortadaWebp(portadaFuenteRaw) ? (item.portada_tmdb ? 'tmdb' : (item.portada_imdb ? 'imdb' : null)) : null))),
     url_extract: urlExtract
   };
 
@@ -11277,17 +11292,62 @@ async function ensureImdbIdForBacks(detalle, tipoRuta) {
   return detalle;
 }
 
+function esTituloEpisodioGenerico(titulo, temporada, episodio) {
+  var t = String(titulo || '').trim();
+  if (!t) return true;
+  if (/^(episodio|episode|capitulo|capítulo|chapter)\s*\d+$/i.test(t)) return true;
+  if (/^\d+$/.test(t)) return true;
+  // Placeholders commonly emitted by catalogs: "T1 · E1", "S01E01", "1x1".
+  if (/^(?:t|s)\s*\d+\s*[·.\-_: ]*\s*e\s*\d+$/i.test(t)) return true;
+  if (/^\d+\s*[x×]\s*\d+$/i.test(t)) return true;
+  if (/^(?:temporada|season)\s*\d+\s*(?:episodio|episode|capitulo|capítulo)\s*\d+$/i.test(t)) return true;
+  var s = Number(temporada) || 0;
+  var e = Number(episodio) || 0;
+  if (s && e) {
+    var compact = t.replace(/\s+/g, '').toLowerCase();
+    if (compact === ('t' + s + '·e' + e) || compact === ('t' + s + 'e' + e) ||
+        compact === ('s' + s + 'e' + e) || compact === (s + 'x' + e)) return true;
+  }
+  return false;
+}
+
+function esPortadaWebp(url) {
+  return /\.webp(?:[?#]|$)/i.test(String(url || '').trim());
+}
+
 async function attachTmdbEpisodeBackImgs(detalle) {
   try {
     if (!detalle || detalle.success === false) return detalle;
     var temps = detalle.temporadas;
     if (!Array.isArray(temps) || !temps.length) return detalle;
 
+    var esAnimeMeta =
+      /anime/i.test(String(detalle.tipo || '')) ||
+      /animeav1|jkanime/i.test(String(detalle.fuente || '')) ||
+      String(detalle.source_id || '') === '4' || String(detalle.source_id || '') === '5';
+    var corregirMetaEpisodios = !esAnimeMeta;
     var imdb =
       detalle.imdb_id ||
       (detalle.imdb && (detalle.imdb.id || detalle.imdb.imdb_id)) ||
       null;
     if (imdb) imdb = String(imdb).trim();
+    if (corregirMetaEpisodios && (!imdb || !/^tt\d+$/i.test(imdb))) {
+      // Algunas fuentes (incluida Hackstore) entregan temporadas pero no imdb_id.
+      // Resolver por título/año para poder completar nombres, overview y stills.
+      try {
+        var tituloSerieMeta = detalle.titulo || detalle.title || detalle.nombre ||
+          (detalle.slug ? String(detalle.slug).replace(/-\d{4}$/, '').replace(/-/g, ' ') : '');
+        var imdbResuelto = await resolverImdbIdPorTitulo(
+          tituloSerieMeta,
+          detalle.tipo || 'serie',
+          detalle.year || null
+        );
+        if (imdbResuelto && /^tt\d+$/i.test(String(imdbResuelto))) {
+          imdb = String(imdbResuelto);
+          detalle.imdb_id = imdb;
+        }
+      } catch (_) {}
+    }
     if (!imdb || !/^tt\d+$/i.test(imdb)) return detalle;
 
     // map["sxe"] = { title, overview, still }
@@ -11299,8 +11359,8 @@ async function attachTmdbEpisodeBackImgs(detalle) {
       var cur = map[key] || (map[key] = {});
       if (title) {
         title = String(title).trim();
-        if (title) {
-          if (preferText || !cur.title) cur.title = title;
+        if (title && (!corregirMetaEpisodios || !esTituloEpisodioGenerico(title, s, e))) {
+          if (preferText || !cur.title || (corregirMetaEpisodios && esTituloEpisodioGenerico(cur.title, s, e))) cur.title = title;
         }
       }
       if (overview) {
@@ -11475,11 +11535,9 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         if (!info) continue;
 
         var curTit = ep.titulo || ep.name || ep.nombre || ep.title || '';
-        var needsTitle =
-          !curTit ||
-          /^episodio\s*\d+$/i.test(String(curTit).trim()) ||
-          /^episode\s*\d+$/i.test(String(curTit).trim()) ||
-          /^\d+$/.test(String(curTit).trim());
+        var needsTitle = corregirMetaEpisodios
+          ? esTituloEpisodioGenerico(curTit, sn, en)
+          : (!curTit || /^episodio\s*\d+$/i.test(String(curTit).trim()) || /^episode\s*\d+$/i.test(String(curTit).trim()) || /^\d+$/.test(String(curTit).trim()));
         if (needsTitle && info.title) {
           ep.titulo = info.title;
           ep.nombre = info.title;
@@ -11488,7 +11546,7 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         }
 
         // Solo overview (sin descripcion/sinopsis duplicados)
-        if (!ep.overview && info.overview) {
+        if ((!ep.overview || !String(ep.overview).trim()) && info.overview) {
           ep.overview = info.overview;
         }
         // limpiar duplicados si vinieron de un paso anterior
