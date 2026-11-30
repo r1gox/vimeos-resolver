@@ -7765,29 +7765,40 @@ function slimEpisodio(ep) {
   var episodio = ep.episodio != null ? ep.episodio : (ep.episode != null ? ep.episode : null);
 
   // Título: solo nombre del capítulo, no "Serie 1x1"
-  var titulo = ep.titulo || ep.name || ep.nombre || null;
+  var titulo = ep.titulo || ep.name || ep.nombre || ep.title || null;
   if (titulo) {
     titulo = String(titulo).trim();
-    // Quitar prefijos tipo "Acaramelados 1x1", "Serie - T1E1", "1x1 - "
     titulo = titulo
       .replace(/^.*?\b\d+\s*[x×]\s*\d+\s*[-–:|]?\s*/i, '')
       .replace(/^.*?\bT\s*\d+\s*E\s*\d+\s*[-–:|]?\s*/i, '')
       .replace(/^.*?\bTemporada\s*\d+\s*(Episodio|Cap[ií]tulo)?\s*\d+\s*[-–:|]?\s*/i, '')
       .replace(/^(Episodio|Cap[ií]tulo|Episode|Chapter)\s*\d+\s*[-–:|]?\s*/i, '')
       .trim();
-    // Si quedó vacío o es solo el nombre de la serie repetido, no mandar titulo
     if (!titulo || /^\d+$/.test(titulo)) titulo = null;
+  }
+
+  var desc =
+    ep.descripcion || ep.overview || ep.sinopsis || ep.sipnosis || ep.description || null;
+  if (desc) {
+    desc = String(desc).trim();
+    // TVMaze a veces envuelve en <p>...</p>
+    desc = desc.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!desc) desc = null;
   }
 
   var out = {};
   if (temporada != null) out.temporada = temporada;
   if (episodio != null) out.episodio = episodio;
   if (titulo) out.titulo = titulo;
+  if (desc) {
+    out.descripcion = desc;
+    out.overview = desc;
+    out.sinopsis = desc;
+  }
   if (ep.slug) out.slug = ep.slug;
   if (ep.link) out.link = ep.link;
   if (ep.episode_id != null) out.episode_id = ep.episode_id;
   if (ep.postId != null) out.postId = ep.postId;
-  // Screenshot episodio (AnimeAV1 CDN o TMDB still de series/animes pelisplus)
   function normBackImg(u) {
     if (!u) return null;
     u = String(u).trim();
@@ -7800,7 +7811,6 @@ function slimEpisodio(ep) {
   else if (ep.screenshot) out.back_img = normBackImg(ep.screenshot);
   else if (ep.still || ep.still_path) out.back_img = normBackImg(ep.still || ep.still_path);
 
-  // Players solo si ya vienen en este ítem (capítulo resuelto)
   var reps = ep.reproductores || [];
   var embeds = ep.embeds || [];
   var descargas = ep.descargas || ep.downloads || [];
@@ -11285,21 +11295,90 @@ async function attachTmdbEpisodeBackImgs(detalle) {
     if (imdb) imdb = String(imdb).trim();
     if (!imdb || !/^tt\d+$/i.test(imdb)) return detalle;
 
-    // map[s+'x'+e] = { title, overview, still }
+    // map["sxe"] = { title, overview, still }
     var map = Object.create(null);
 
-    function putEp(s, e, title, overview, still) {
+    function putEp(s, e, title, overview, still, preferText) {
       if (!s || !e) return;
       var key = s + 'x' + e;
       var cur = map[key] || (map[key] = {});
-      if (title && !cur.title) cur.title = String(title).trim();
-      if (overview && !cur.overview) cur.overview = String(overview).trim();
+      if (title) {
+        title = String(title).trim();
+        if (title) {
+          if (preferText || !cur.title) cur.title = title;
+        }
+      }
+      if (overview) {
+        overview = String(overview).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (overview) {
+          if (preferText || !cur.overview) cur.overview = overview;
+        }
+      }
       if (still && !cur.still) cur.still = still;
     }
 
-    // 1) Cinemeta videos (título + sinopsis + thumb)
+    // 1) TVMaze (sin API key) — títulos y sinopsis por T/E
     try {
-      var url = 'https://v3-cinemeta.strem.io/meta/series/' + encodeURIComponent(imdb) + '.json';
+      var show = null;
+      try {
+        var mzShow = await fetch(
+          'https://api.tvmaze.com/lookup/shows?imdb=' + encodeURIComponent(imdb),
+          { headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' } }
+        );
+        if (mzShow.ok) {
+          var rawShow = await mzShow.json();
+          if (rawShow && rawShow.id) show = rawShow;
+        }
+      } catch (_) {}
+      // lookup por imdb a veces devuelve null aunque el show exista
+      if (!show) {
+        var qMz = String(detalle.titulo || detalle.title || detalle.nombre || '')
+          .replace(/\(\d{4}\)/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (qMz) {
+          var mzSearch = await fetch(
+            'https://api.tvmaze.com/singlesearch/shows?q=' + encodeURIComponent(qMz),
+            { headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' } }
+          );
+          if (mzSearch.ok) {
+            var rawSearch = await mzSearch.json();
+            // aceptar si no trae imdb o coincide
+            var extImdb = rawSearch && rawSearch.externals && rawSearch.externals.imdb;
+            if (rawSearch && rawSearch.id && (!extImdb || String(extImdb) === String(imdb))) {
+              show = rawSearch;
+            } else if (rawSearch && rawSearch.id && !extImdb) {
+              show = rawSearch;
+            }
+          }
+        }
+      }
+      if (show && show.id) {
+        var mzEps = await fetch(
+          'https://api.tvmaze.com/shows/' + show.id + '/episodes',
+          { headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' } }
+        );
+        if (mzEps.ok) {
+          var epsList = await mzEps.json();
+          if (Array.isArray(epsList)) {
+            for (var mi = 0; mi < epsList.length; mi++) {
+              var me = epsList[mi];
+              if (!me) continue;
+              var ms = Number(me.season) || 0;
+              var mn = Number(me.number) || 0;
+              var mStill =
+                (me.image && (me.image.medium || me.image.original)) || null;
+              putEp(ms, mn, me.name, me.summary, mStill, false);
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2) Cinemeta videos
+    try {
+      var url =
+        'https://v3-cinemeta.strem.io/meta/series/' + encodeURIComponent(imdb) + '.json';
       var res = await fetch(url, {
         headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' }
       });
@@ -11315,25 +11394,27 @@ async function attachTmdbEpisodeBackImgs(detalle) {
           var th = v.thumbnail || v.thumb || null;
           var tit = v.title || v.name || null;
           var ov = v.overview || v.description || null;
-          // Cinemeta a veces pone "S01E01 - Title"
           if (tit && /^s\d+e\d+/i.test(String(tit))) {
             var mTit = String(tit).match(/^s\d+e\d+\s*[-–:]\s*(.+)$/i);
             if (mTit) tit = mTit[1].trim();
           }
-          putEp(s, e, tit, ov, th);
+          putEp(s, e, tit, ov, th, false);
         }
       }
     } catch (_) {}
 
-    // 2) TMDB oficial (es-MX): mejor título/sinopsis si hay API key
+    // 3) TMDB es-MX si hay key (prioridad de texto)
     try {
-      var tmdbKey = (typeof __TMDB_KEY__ !== 'undefined' && __TMDB_KEY__) ? __TMDB_KEY__ : null;
+      var tmdbKey =
+        typeof __TMDB_KEY__ !== 'undefined' && __TMDB_KEY__ ? __TMDB_KEY__ : null;
       var tmdbId = detalle.tmdb_id || (detalle.tmdb && detalle.tmdb.id) || null;
       if (tmdbKey) {
         if (!tmdbId) {
           var findUrl =
-            'https://api.themoviedb.org/3/find/' + encodeURIComponent(imdb) +
-            '?api_key=' + encodeURIComponent(tmdbKey) +
+            'https://api.themoviedb.org/3/find/' +
+            encodeURIComponent(imdb) +
+            '?api_key=' +
+            encodeURIComponent(tmdbKey) +
             '&external_source=imdb_id';
           var fRes = await fetch(findUrl, { headers: { Accept: 'application/json' } });
           if (fRes.ok) {
@@ -11349,80 +11430,87 @@ async function attachTmdbEpisodeBackImgs(detalle) {
             var sn0 = Number(temps[ti].temporada || temps[ti].season || 1) || 1;
             if (seasonNums.indexOf(sn0) === -1) seasonNums.push(sn0);
           }
-          // límite para no saturar el Worker
-          if (seasonNums.length > 25) seasonNums = seasonNums.slice(0, 25);
-          var seasonJobs = seasonNums.map(function (sn) {
-            var su =
-              'https://api.themoviedb.org/3/tv/' + encodeURIComponent(tmdbId) +
-              '/season/' + encodeURIComponent(sn) +
-              '?api_key=' + encodeURIComponent(tmdbKey) +
-              '&language=es-MX';
-            return fetch(su, { headers: { Accept: 'application/json' } })
-              .then(function (r) { return r.ok ? r.json() : null; })
-              .then(function (sj) {
-                if (!sj || !Array.isArray(sj.episodes)) return;
-                for (var ei = 0; ei < sj.episodes.length; ei++) {
-                  var te = sj.episodes[ei];
-                  if (!te) continue;
-                  var en = Number(te.episode_number) || 0;
-                  var still = te.still_path
-                    ? ('https://image.tmdb.org/t/p/w300' + te.still_path)
-                    : null;
-                  // TMDB es-MX tiene prioridad de texto
-                  var key = sn + 'x' + en;
-                  var cur = map[key] || (map[key] = {});
-                  if (te.name) cur.title = String(te.name).trim();
-                  if (te.overview) cur.overview = String(te.overview).trim();
-                  if (still) cur.still = still;
-                }
-              })
-              .catch(function () {});
-          });
-          await Promise.all(seasonJobs);
+          if (seasonNums.length > 30) seasonNums = seasonNums.slice(0, 30);
+          await Promise.all(
+            seasonNums.map(function (sn) {
+              var su =
+                'https://api.themoviedb.org/3/tv/' +
+                encodeURIComponent(tmdbId) +
+                '/season/' +
+                encodeURIComponent(sn) +
+                '?api_key=' +
+                encodeURIComponent(tmdbKey) +
+                '&language=es-MX';
+              return fetch(su, { headers: { Accept: 'application/json' } })
+                .then(function (r) {
+                  return r.ok ? r.json() : null;
+                })
+                .then(function (sj) {
+                  if (!sj || !Array.isArray(sj.episodes)) return;
+                  for (var ei = 0; ei < sj.episodes.length; ei++) {
+                    var te = sj.episodes[ei];
+                    if (!te) continue;
+                    var en = Number(te.episode_number) || 0;
+                    var still = te.still_path
+                      ? 'https://image.tmdb.org/t/p/w300' + te.still_path
+                      : null;
+                    putEp(sn, en, te.name, te.overview, still, true);
+                  }
+                })
+                .catch(function () {});
+            })
+          );
         }
       }
     } catch (_) {}
 
-    // 3) Aplicar a la lista del detalle (solo rellena huecos)
+    // 4) Aplicar
     for (var t = 0; t < temps.length; t++) {
-      var lista = temps[t].episodios || temps[t].lista || temps[t].capitulos || [];
+      var lista =
+        temps[t].episodios || temps[t].lista || temps[t].capitulos || [];
+      if (!Array.isArray(lista)) continue;
       var sn = Number(temps[t].temporada || temps[t].season || 1) || 1;
       for (var j = 0; j < lista.length; j++) {
         var ep = lista[j];
         if (!ep) continue;
-        var en = Number(ep.episodio || ep.episode || ep.episode_number) || 0;
+        var en =
+          Number(ep.episodio || ep.episode || ep.episode_number || ep.number) ||
+          0;
         var info = map[sn + 'x' + en] || null;
+        if (!info) continue;
 
         var needsTitle =
           !ep.titulo ||
           /^episodio\s*\d+$/i.test(String(ep.titulo).trim()) ||
-          /^episode\s*\d+$/i.test(String(ep.titulo).trim());
-        if (needsTitle && info && info.title) {
+          /^episode\s*\d+$/i.test(String(ep.titulo).trim()) ||
+          /^\d+$/.test(String(ep.titulo).trim());
+        if (needsTitle && info.title) {
           ep.titulo = info.title;
-          if (!ep.nombre) ep.nombre = info.title;
-          if (!ep.title) ep.title = info.title;
+          ep.nombre = ep.nombre || info.title;
+          ep.title = ep.title || info.title;
+          ep.name = ep.name || info.title;
         }
 
-        var needsOverview =
-          !(ep.descripcion || ep.overview || ep.sinopsis || ep.sipnosis);
-        if (needsOverview && info && info.overview) {
+        if (!(ep.descripcion || ep.overview || ep.sinopsis || ep.sipnosis) && info.overview) {
           ep.descripcion = info.overview;
           ep.overview = info.overview;
           ep.sinopsis = info.overview;
         }
 
-        if (!ep.back_img) {
-          var img = (info && info.still) || null;
-          if (!img && en) {
-            img =
-              'https://episodes.metahub.space/' +
-              imdb + '/' + sn + '/' + en + '/w780.jpg';
-          }
-          if (img) {
-            ep.back_img = img;
-            ep.still = img;
-          }
-        } else if (!ep.still) {
+        if (!ep.back_img && info.still) {
+          ep.back_img = info.still;
+          ep.still = info.still;
+        } else if (!ep.back_img && en) {
+          ep.back_img =
+            'https://episodes.metahub.space/' +
+            imdb +
+            '/' +
+            sn +
+            '/' +
+            en +
+            '/w780.jpg';
+          ep.still = ep.back_img;
+        } else if (ep.back_img && !ep.still) {
           ep.still = ep.back_img;
         }
       }
