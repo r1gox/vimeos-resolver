@@ -5431,9 +5431,10 @@ function imgTmdb(path, size) {
 // Acepta tanto TMDB API Key v3 como Read Access Token v4.
 async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
   if (!detalle || typeof detalle !== 'object') return detalle;
-  // Quitar enlaces heredados de MetaHub incluso si falta la clave de TMDB.
+  // Limpiar enlaces MetaHub sin borrar las claves: así se conserva su posición
+  // original dentro del JSON que consume MovieZone.
   ['portada', 'portada_imdb', 'logo', 'logo_imdb', 'backdrop', 'portada_tmdb', 'logo_tmdb', 'backdrop_tmdb', 'portada_fuente_raw'].forEach(function (field) {
-    if (esPortadaMetahub(detalle[field])) delete detalle[field];
+    if (esPortadaMetahub(detalle[field])) detalle[field] = null;
   });
   var key = String(__TMDB_KEY__ || '').trim();
   if (!key) return detalle;
@@ -8365,6 +8366,7 @@ function formatearDetalleRespuesta(item, origin) {
     titulo: titulo,
     titulo_original: tituloOrig,
     portada: portada,
+    portada_tmdb: item.portada_tmdb || null,
     portada_imdb: item.portada_imdb || null,
     logo: item.logo || item.logo_imdb || null,
     backdrop_fun: item.backdrop_fun || item.backdrop_fuente || null,
@@ -8397,7 +8399,6 @@ function formatearDetalleRespuesta(item, origin) {
     url_extract: urlExtract
   };
 
-  if (item.portada_tmdb) out.portada_tmdb = item.portada_tmdb;
   if (item.logo_imdb && !out.logo) out.logo = item.logo_imdb;
 
   // Campos extra anime/JK (no tocar el resto de fuentes si vienen vacíos)
