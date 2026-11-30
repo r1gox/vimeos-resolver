@@ -11385,28 +11385,62 @@ async function attachTmdbEpisodeBackImgs(detalle) {
           if (rawShow && rawShow.id) show = rawShow;
         }
       } catch (_) {}
-      // lookup por imdb a veces devuelve null aunque el show exista
-      if (!show) {
-        var qMz = String(detalle.titulo || detalle.title || detalle.nombre || '')
-          .replace(/\(\d{4}\)/g, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (qMz) {
+      // lookup por imdb a veces devuelve null aunque el show exista.
+      // Primero se intenta la búsqueda directa por nombre.
+      var qMz = String(detalle.titulo || detalle.title || detalle.nombre || '')
+        .replace(/\(\d{4}\)/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!show && qMz) {
+        try {
           var mzSearch = await fetch(
             'https://api.tvmaze.com/singlesearch/shows?q=' + encodeURIComponent(qMz),
             { headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' } }
           );
           if (mzSearch.ok) {
             var rawSearch = await mzSearch.json();
-            // aceptar si no trae imdb o coincide
             var extImdb = rawSearch && rawSearch.externals && rawSearch.externals.imdb;
-            if (rawSearch && rawSearch.id && (!extImdb || String(extImdb) === String(imdb))) {
-              show = rawSearch;
-            } else if (rawSearch && rawSearch.id && !extImdb) {
+            var nombreBuscado = qMz.toLowerCase();
+            var nombreEncontrado = String(rawSearch && rawSearch.name || '').toLowerCase();
+            if (rawSearch && rawSearch.id &&
+                ((!extImdb || String(extImdb) === String(imdb)) &&
+                 (nombreEncontrado === nombreBuscado || !extImdb))) {
               show = rawSearch;
             }
           }
-        }
+        } catch (_) {}
+      }
+      // Último fallback: /search/shows devuelve candidatos con score y externos.
+      // Se valida nombre, año e IMDb para evitar enlazar otra serie homónima.
+      if (!show && qMz) {
+        try {
+          var mzSearchList = await fetch(
+            'https://api.tvmaze.com/search/shows?q=' + encodeURIComponent(qMz),
+            { headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' } }
+          );
+          if (mzSearchList.ok) {
+            var rawList = await mzSearchList.json();
+            if (Array.isArray(rawList)) {
+              var yearHintMz = String(detalle.year || '').match(/(19|20)\d{2}/);
+              yearHintMz = yearHintMz ? yearHintMz[0] : null;
+              var qNormMz = qMz.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+              for (var mzI = 0; mzI < rawList.length; mzI++) {
+                var candidate = rawList[mzI] && rawList[mzI].show;
+                if (!candidate || !candidate.id) continue;
+                var candidateName = String(candidate.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                var candidateImdb = candidate.externals && candidate.externals.imdb;
+                var candidateYear = String(candidate.premiered || '').slice(0, 4);
+                var imdbMatches = !candidateImdb || String(candidateImdb) === String(imdb);
+                var nameMatches = candidateName === qNormMz;
+                var yearMatches = !yearHintMz || !candidateYear || candidateYear === yearHintMz;
+                if (imdbMatches && nameMatches && yearMatches) {
+                  show = candidate;
+                  break;
+                }
+              }
+            }
+          }
+        } catch (_) {}
       }
       if (show && show.id) {
         var mzEps = await fetch(
