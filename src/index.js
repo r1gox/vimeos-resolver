@@ -1628,8 +1628,7 @@ async function handleRequest(request, env) {
         resultadoPath = await enriquecerDetalleConTmdb(resultadoPath, tipoRuta);
       } catch (eDet) { /* silencioso */ }
       try {
-        if (resultadoPath && (resultadoPath.fuente === 'pelisplushd' || resultadoPath.fuente === 'pelisplushd_bz' ||
-            /pelisplus/i.test(String(resultadoPath.link || '')))) {
+        if (resultadoPath && Array.isArray(resultadoPath.temporadas) && resultadoPath.temporadas.length) {
           resultadoPath = await attachTmdbEpisodeBackImgs(resultadoPath);
         }
       } catch (eBack2) { /* ok */ }
@@ -1708,8 +1707,7 @@ async function handleRequest(request, env) {
       }
     } catch (eBf1) {}
     try {
-      if (resultado && (resultado.fuente === 'pelisplushd' || resultado.fuente === 'pelisplushd_bz' ||
-          /pelisplus/i.test(String(resultado.link || '')))) {
+      if (resultado && Array.isArray(resultado.temporadas) && resultado.temporadas.length) {
         resultado = await attachTmdbEpisodeBackImgs(resultado);
       }
     } catch (eBack) { /* ok */ }
@@ -11287,37 +11285,19 @@ async function attachTmdbEpisodeBackImgs(detalle) {
     if (imdb) imdb = String(imdb).trim();
     if (!imdb || !/^tt\d+$/i.test(imdb)) return detalle;
 
-    function applyMap(map) {
-      for (var t = 0; t < temps.length; t++) {
-        var lista = temps[t].episodios || temps[t].lista || temps[t].capitulos || [];
-        var sn = Number(temps[t].temporada || temps[t].season || 1) || 1;
-        for (var j = 0; j < lista.length; j++) {
-          var ep = lista[j];
-          if (!ep) continue;
-          if (ep.back_img) continue;
-          var en = Number(ep.episodio || ep.episode || ep.episode_number) || 0;
-          var key = sn + 'x' + en;
-          var img = map[key] || map[en] || null;
-          if (!img && en) {
-            // patrón Metahub estable
-            img =
-              'https://episodes.metahub.space/' +
-              imdb +
-              '/' +
-              sn +
-              '/' +
-              en +
-              '/w780.jpg';
-          }
-          if (img) {
-            ep.back_img = img;
-            ep.still = img;
-          }
-        }
-      }
+    // map[s+'x'+e] = { title, overview, still }
+    var map = Object.create(null);
+
+    function putEp(s, e, title, overview, still) {
+      if (!s || !e) return;
+      var key = s + 'x' + e;
+      var cur = map[key] || (map[key] = {});
+      if (title && !cur.title) cur.title = String(title).trim();
+      if (overview && !cur.overview) cur.overview = String(overview).trim();
+      if (still && !cur.still) cur.still = still;
     }
 
-    var map = Object.create(null);
+    // 1) Cinemeta videos (título + sinopsis + thumb)
     try {
       var url = 'https://v3-cinemeta.strem.io/meta/series/' + encodeURIComponent(imdb) + '.json';
       var res = await fetch(url, {
@@ -11333,18 +11313,127 @@ async function attachTmdbEpisodeBackImgs(detalle) {
           var s = Number(v.season) || 0;
           var e = Number(v.episode != null ? v.episode : v.number) || 0;
           var th = v.thumbnail || v.thumb || null;
-          if (s && e && th) map[s + 'x' + e] = th;
+          var tit = v.title || v.name || null;
+          var ov = v.overview || v.description || null;
+          // Cinemeta a veces pone "S01E01 - Title"
+          if (tit && /^s\d+e\d+/i.test(String(tit))) {
+            var mTit = String(tit).match(/^s\d+e\d+\s*[-–:]\s*(.+)$/i);
+            if (mTit) tit = mTit[1].trim();
+          }
+          putEp(s, e, tit, ov, th);
         }
       }
     } catch (_) {}
 
-    // Siempre aplicar (Cinemeta o fallback Metahub por patrón)
-    applyMap(map);
+    // 2) TMDB oficial (es-MX): mejor título/sinopsis si hay API key
+    try {
+      var tmdbKey = (typeof __TMDB_KEY__ !== 'undefined' && __TMDB_KEY__) ? __TMDB_KEY__ : null;
+      var tmdbId = detalle.tmdb_id || (detalle.tmdb && detalle.tmdb.id) || null;
+      if (tmdbKey) {
+        if (!tmdbId) {
+          var findUrl =
+            'https://api.themoviedb.org/3/find/' + encodeURIComponent(imdb) +
+            '?api_key=' + encodeURIComponent(tmdbKey) +
+            '&external_source=imdb_id';
+          var fRes = await fetch(findUrl, { headers: { Accept: 'application/json' } });
+          if (fRes.ok) {
+            var fData = await fRes.json();
+            var tvHits = (fData && fData.tv_results) || [];
+            if (tvHits.length) tmdbId = tvHits[0].id;
+          }
+        }
+        if (tmdbId) {
+          detalle.tmdb_id = tmdbId;
+          var seasonNums = [];
+          for (var ti = 0; ti < temps.length; ti++) {
+            var sn0 = Number(temps[ti].temporada || temps[ti].season || 1) || 1;
+            if (seasonNums.indexOf(sn0) === -1) seasonNums.push(sn0);
+          }
+          // límite para no saturar el Worker
+          if (seasonNums.length > 25) seasonNums = seasonNums.slice(0, 25);
+          var seasonJobs = seasonNums.map(function (sn) {
+            var su =
+              'https://api.themoviedb.org/3/tv/' + encodeURIComponent(tmdbId) +
+              '/season/' + encodeURIComponent(sn) +
+              '?api_key=' + encodeURIComponent(tmdbKey) +
+              '&language=es-MX';
+            return fetch(su, { headers: { Accept: 'application/json' } })
+              .then(function (r) { return r.ok ? r.json() : null; })
+              .then(function (sj) {
+                if (!sj || !Array.isArray(sj.episodes)) return;
+                for (var ei = 0; ei < sj.episodes.length; ei++) {
+                  var te = sj.episodes[ei];
+                  if (!te) continue;
+                  var en = Number(te.episode_number) || 0;
+                  var still = te.still_path
+                    ? ('https://image.tmdb.org/t/p/w300' + te.still_path)
+                    : null;
+                  // TMDB es-MX tiene prioridad de texto
+                  var key = sn + 'x' + en;
+                  var cur = map[key] || (map[key] = {});
+                  if (te.name) cur.title = String(te.name).trim();
+                  if (te.overview) cur.overview = String(te.overview).trim();
+                  if (still) cur.still = still;
+                }
+              })
+              .catch(function () {});
+          });
+          await Promise.all(seasonJobs);
+        }
+      }
+    } catch (_) {}
+
+    // 3) Aplicar a la lista del detalle (solo rellena huecos)
+    for (var t = 0; t < temps.length; t++) {
+      var lista = temps[t].episodios || temps[t].lista || temps[t].capitulos || [];
+      var sn = Number(temps[t].temporada || temps[t].season || 1) || 1;
+      for (var j = 0; j < lista.length; j++) {
+        var ep = lista[j];
+        if (!ep) continue;
+        var en = Number(ep.episodio || ep.episode || ep.episode_number) || 0;
+        var info = map[sn + 'x' + en] || null;
+
+        var needsTitle =
+          !ep.titulo ||
+          /^episodio\s*\d+$/i.test(String(ep.titulo).trim()) ||
+          /^episode\s*\d+$/i.test(String(ep.titulo).trim());
+        if (needsTitle && info && info.title) {
+          ep.titulo = info.title;
+          if (!ep.nombre) ep.nombre = info.title;
+          if (!ep.title) ep.title = info.title;
+        }
+
+        var needsOverview =
+          !(ep.descripcion || ep.overview || ep.sinopsis || ep.sipnosis);
+        if (needsOverview && info && info.overview) {
+          ep.descripcion = info.overview;
+          ep.overview = info.overview;
+          ep.sinopsis = info.overview;
+        }
+
+        if (!ep.back_img) {
+          var img = (info && info.still) || null;
+          if (!img && en) {
+            img =
+              'https://episodes.metahub.space/' +
+              imdb + '/' + sn + '/' + en + '/w780.jpg';
+          }
+          if (img) {
+            ep.back_img = img;
+            ep.still = img;
+          }
+        } else if (!ep.still) {
+          ep.still = ep.back_img;
+        }
+      }
+    }
+
     return detalle;
   } catch (e) {
     return detalle;
   }
 }
+
 
 async function scrapearPelisplus(pageUrl, opts) {
   opts = opts || {};
