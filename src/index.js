@@ -1632,6 +1632,8 @@ async function handleRequest(request, env) {
       if (resultadoPath && String(resultadoPath.source_id || '') !== '4' && String(resultadoPath.source_id || '') !== '5' && !/anime/i.test(String(tipoRuta || resultadoPath.tipo || ''))) {
         try { resultadoPath = await completarImagenesDetalleConTmdb(resultadoPath, tipoRuta); } catch (eFullTmdb) {}
       }
+      // Garantizar que los campos de imágenes queden junto al título, antes de descripción.
+      resultadoPath = reordenarCamposImagenDetalle(resultadoPath);
       return json(resultadoPath);
     } catch (err) {
       return json({
@@ -5425,6 +5427,34 @@ function imgTmdb(path, size) {
   if (!path) return null;
   if (String(path).indexOf('http') === 0) return path;
   return 'https://image.tmdb.org/t/p/' + (size || 'w500') + path;
+}
+
+// Reordena las propiedades de imágenes al lugar original de la ficha.
+// Se ejecuta después de completar TMDB porque las propiedades añadidas
+// en esa etapa pueden quedar al final del JSON.
+function reordenarCamposImagenDetalle(detalle) {
+  if (!detalle || typeof detalle !== 'object' || Array.isArray(detalle)) return detalle;
+  var camposImagen = ['portada', 'portada_tmdb', 'portada_imdb', 'logo', 'logo_imdb', 'backdrop_fun', 'backdrop', 'portada_fuente_raw', 'logo_tmdb', 'backdrop_tmdb'];
+  var claves = Object.keys(detalle);
+  var imagenes = camposImagen.filter(function (k) { return Object.prototype.hasOwnProperty.call(detalle, k); });
+  if (!imagenes.length) return detalle;
+  var salida = {};
+  var insertadas = false;
+  claves.forEach(function (k) {
+    if (camposImagen.indexOf(k) !== -1) return;
+    salida[k] = detalle[k];
+    if (!insertadas && (k === 'titulo_original' || k === 'titulo')) {
+      imagenes.forEach(function (img) { salida[img] = detalle[img]; });
+      insertadas = true;
+    }
+  });
+  if (!insertadas) {
+    var primero = {};
+    imagenes.forEach(function (img) { primero[img] = detalle[img]; });
+    Object.keys(salida).forEach(function (k) { primero[k] = salida[k]; });
+    return primero;
+  }
+  return salida;
 }
 
 // Imágenes oficiales de TMDB para el detalle básico (sin MetaHub).
