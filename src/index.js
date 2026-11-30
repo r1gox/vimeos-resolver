@@ -9545,19 +9545,19 @@ function mapHackstoreEmbed(e) {
   return {
     url: e.url,
     provider: provider,
-    servidor: provider,
-    server: provider,
+   // servidor: provider,
+    //server: provider,
     name: displayName,
     idioma: idioma,
     lang: idioma,
     language: language,
-    lang_code: lang_code,
+    //lang_code: lang_code,
     calidad: calidad,
     quality: calidad,
-    host: e.host || null,
-    subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
+    //host: e.host || null,
+    //subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
     tipo: "reproductor",
-    fuente: "hackstore"
+    //fuente: "hackstore"
   };
 }
 function mapHackstoreDownload(d) {
