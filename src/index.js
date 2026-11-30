@@ -5438,35 +5438,46 @@ function imgTmdb(path, size) {
   return 'https://image.tmdb.org/t/p/' + (size || 'w500') + path;
 }
 
-// Imágenes oficiales de TMDB para el detalle básico (no usar MetaHub).
-// Solo acepta rutas JPG/JPEG/PNG entregadas por TMDB.
+// Imágenes oficiales de TMDB para el detalle básico (sin MetaHub).
+// Acepta tanto TMDB API Key v3 como Read Access Token v4.
 async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
   if (!detalle || typeof detalle !== 'object') return detalle;
-  var key = __TMDB_KEY__ || null;
+  var key = String(__TMDB_KEY__ || '').trim();
   if (!key) return detalle;
+
   var mediaType = /serie|series|tv|anime|dorama/i.test(String(tipoHint || detalle.tipo || '')) ? 'tv' : 'movie';
-  var tmdbId = detalle.tmdb_id || detalle.tmdbId || null;
-  var imdbId = detalle.imdb_id || (detalle.imdb && detalle.imdb.id) || null;
+  var tmdbId = detalle.tmdb_id || detalle.tmdbId || (detalle.tmdb && detalle.tmdb.id) || null;
+  var imdbId = detalle.imdb_id || (detalle.imdb && (detalle.imdb.id || detalle.imdb.imdb_id)) || null;
+  var isBearer = /^eyJ[A-Za-z0-9_-]+\./.test(key);
 
   function tmdbImage(path, size) {
     if (!path) return null;
     var value = String(path).trim();
+    // No aceptar URLs ajenas ni formatos WebP/AVIF.
     if (/^https?:\/\//i.test(value)) {
-      if (!/image\.tmdb\.org\/t\/p\//i.test(value)) return null;
+      if (!/^https?:\/\/image\.tmdb\.org\/t\/p\//i.test(value) || !/\.(?:jpe?g|png)(?:[?#].*)?$/i.test(value)) return null;
       return value;
     }
     if (!/^\/[A-Za-z0-9_./-]+\.(?:jpe?g|png)$/i.test(value)) return null;
     return 'https://image.tmdb.org/t/p/' + (size || 'w500') + value;
   }
 
+  async function tmdbJson(path, params) {
+    var query = params || '';
+    var url = 'https://api.themoviedb.org/3/' + path + (query ? '?' + query : '');
+    var headers = { Accept: 'application/json' };
+    if (isBearer) headers.Authorization = 'Bearer ' + key;
+    else url += (query ? '&' : '?') + 'api_key=' + encodeURIComponent(key);
+    var response = await fetchWithTimeout(url, { headers: headers }, 10000);
+    if (!response || !response.ok) return null;
+    return await response.json();
+  }
+
   try {
-    // Si solo hay IMDb ID, resolver primero el ID oficial de TMDB.
+    // Si la fuente solo entrega IMDb, convertirlo al ID TMDB.
     if (!tmdbId && imdbId && /^tt\d+$/i.test(String(imdbId))) {
-      var findUrl = 'https://api.themoviedb.org/3/find/' + encodeURIComponent(String(imdbId)) +
-        '?api_key=' + encodeURIComponent(key) + '&external_source=imdb_id';
-      var findRes = await fetchWithTimeout(findUrl, { headers: { Accept: 'application/json' } }, 8000);
-      if (findRes && findRes.ok) {
-        var found = await findRes.json();
+      var found = await tmdbJson('find/' + encodeURIComponent(String(imdbId)), 'external_source=imdb_id');
+      if (found) {
         var hits = mediaType === 'tv' ? (found.tv_results || []) : (found.movie_results || []);
         if (!hits.length) {
           hits = mediaType === 'tv' ? (found.movie_results || []) : (found.tv_results || []);
@@ -5478,46 +5489,43 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
     if (!tmdbId) return detalle;
     detalle.tmdb_id = detalle.tmdb_id || tmdbId;
 
-    var detailUrl = 'https://api.themoviedb.org/3/' + mediaType + '/' + encodeURIComponent(String(tmdbId)) +
-      '?api_key=' + encodeURIComponent(key) + '&language=es-ES';
-    var detailRes = await fetchWithTimeout(detailUrl, { headers: { Accept: 'application/json' } }, 8000);
-    var data = detailRes && detailRes.ok ? await detailRes.json() : null;
+    var data = await tmdbJson(mediaType + '/' + encodeURIComponent(String(tmdbId)), 'language=es-ES');
+    // Si el ID venía de la fuente pero el tipo no coincide, probar el tipo contrario.
+    if (!data || (!data.poster_path && !data.backdrop_path)) {
+      var alternateType = mediaType === 'tv' ? 'movie' : 'tv';
+      var alternate = await tmdbJson(alternateType + '/' + encodeURIComponent(String(tmdbId)), 'language=es-ES');
+      if (alternate && (alternate.poster_path || alternate.backdrop_path)) {
+        data = alternate;
+        mediaType = alternateType;
+      }
+    }
 
     var poster = tmdbImage(data && data.poster_path, 'w500');
     var backdrop = tmdbImage(data && data.backdrop_path, 'w1280');
-    if (!poster || !backdrop) {
-      var imagesUrl = 'https://api.themoviedb.org/3/' + mediaType + '/' + encodeURIComponent(String(tmdbId)) +
-        '/images?api_key=' + encodeURIComponent(key) + '&include_image_language=es,null,en';
-      var imagesRes = await fetchWithTimeout(imagesUrl, { headers: { Accept: 'application/json' } }, 8000);
-      if (imagesRes && imagesRes.ok) {
-        var images = await imagesRes.json();
-        if (!poster && images.posters && images.posters.length) {
-          poster = tmdbImage(images.posters[0].file_path, 'w500');
-        }
-        if (!backdrop && images.backdrops && images.backdrops.length) {
-          backdrop = tmdbImage(images.backdrops[0].file_path, 'w1280');
-        }
-        var logos = Array.isArray(images.logos) ? images.logos : [];
-        if (logos.length) {
-          var logoPath = null;
-          for (var li = 0; li < logos.length; li++) {
-            logoPath = tmdbImage(logos[li].file_path, 'w500');
-            if (logoPath) break;
-          }
-          if (logoPath) detalle.logo = logoPath;
+    var images = null;
+    if (!poster || !backdrop || !detalle.logo) {
+      images = await tmdbJson(
+        mediaType + '/' + encodeURIComponent(String(tmdbId)) + '/images',
+        'include_image_language=es,null,en'
+      );
+    }
+    if (images) {
+      if (!poster && Array.isArray(images.posters)) {
+        for (var pi = 0; pi < images.posters.length; pi++) {
+          poster = tmdbImage(images.posters[pi] && images.posters[pi].file_path, 'w500');
+          if (poster) break;
         }
       }
-    } else {
-      // También solicitar logos: TMDB los expone en el endpoint /images.
-      var logoUrl = 'https://api.themoviedb.org/3/' + mediaType + '/' + encodeURIComponent(String(tmdbId)) +
-        '/images?api_key=' + encodeURIComponent(key) + '&include_image_language=es,null,en';
-      var logoRes = await fetchWithTimeout(logoUrl, { headers: { Accept: 'application/json' } }, 8000);
-      if (logoRes && logoRes.ok) {
-        var logoData = await logoRes.json();
-        var logoList = Array.isArray(logoData.logos) ? logoData.logos : [];
-        for (var lj = 0; lj < logoList.length; lj++) {
-          var candidateLogo = tmdbImage(logoList[lj].file_path, 'w500');
-          if (candidateLogo) { detalle.logo = candidateLogo; break; }
+      if (!backdrop && Array.isArray(images.backdrops)) {
+        for (var bi = 0; bi < images.backdrops.length; bi++) {
+          backdrop = tmdbImage(images.backdrops[bi] && images.backdrops[bi].file_path, 'w1280');
+          if (backdrop) break;
+        }
+      }
+      if (!detalle.logo && Array.isArray(images.logos)) {
+        for (var li = 0; li < images.logos.length; li++) {
+          var logo = tmdbImage(images.logos[li] && images.logos[li].file_path, 'w500');
+          if (logo) { detalle.logo = logo; break; }
         }
       }
     }
@@ -5527,7 +5535,9 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
       detalle.portada = poster;
     }
     if (backdrop) detalle.backdrop = backdrop;
-  } catch (e) { /* conservar datos originales si TMDB no responde */ }
+  } catch (e) {
+    // Si TMDB falla, no sustituir las imágenes por MetaHub ni por WebP.
+  }
   return detalle;
 }
 
