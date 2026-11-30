@@ -8557,6 +8557,11 @@ function formatearDetalleRespuesta(item, origin) {
   if (item.idiomas) out.idiomas = item.idiomas;
   if (item.titulos_alternativos) out.titulos_alternativos = item.titulos_alternativos;
   if (item.ultimo_episodio) out.ultimo_episodio = item.ultimo_episodio;
+  if (item.titulo_latino) out.titulo_latino = item.titulo_latino;
+  if (item.director) out.director = item.director;
+  if (item.elenco && item.elenco.length) out.elenco = item.elenco;
+  if (item.pais) out.pais = item.pais;
+  if (item.paises && item.paises.length) out.paises = item.paises;
   if (item.ultimo_episodio_url) out.ultimo_episodio_url = item.ultimo_episodio_url;
   if (item.proximo_episodio) out.proximo_episodio = item.proximo_episodio;
   if (item.fecha_estreno_texto) out.fecha_estreno_texto = item.fecha_estreno_texto;
@@ -9398,6 +9403,17 @@ function mapHackstoreDetalle(it, origin, extras) {
     studios: studios,
     networks: networks,
     paises: countries,
+    pais: countries && countries.length ? countries[0] : null,
+    director: it.director || (it.credits && it.credits.director) || null,
+    elenco: (function () {
+      if (Array.isArray(it.cast) && it.cast.length) {
+        return it.cast.map(function (c) { return c.name || c.title || c; }).filter(Boolean);
+      }
+      if (Array.isArray(it.actors) && it.actors.length) return it.actors;
+      if (typeof it.cast === 'string') return it.cast.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+      return [];
+    })(),
+    titulo_latino: it.title_latino || it.titulo_latino || it.title || null,
     playable: !!it.playable,
     downloadable: !!it.downloadable,
     number_of_seasons: it.number_of_seasons || it.available_seasons || null,
@@ -9504,19 +9520,42 @@ function mapHackstoreEmbed(e) {
     else if (language === "DUAL") lang_code = "DUAL";
   }
 
+  // Calidad desde API/HTML (ej. "hd 720p", "1080p")
+  var calidad = e.quality || e.calidad || null;
+  if (!calidad && e.label) {
+    var pl0 = typeof parseHackstorePlayerLabel === 'function' ? parseHackstorePlayerLabel(e.label) : null;
+    if (pl0 && pl0.quality) calidad = pl0.quality;
+  }
+  // Si el "label" era tipo "vimeoshd 720p", no usarlo como idioma
+  if (e.label && /\d{3,4}p|web-?dl|dual|hd\b/i.test(String(e.label)) && !e.lang && !e.language && !e.idioma) {
+    // idioma ya default Latino; ok
+  }
+  // Nombre visible: provider + calidad
+  var displayName = provider;
+  if (e.server && !/^(online|server|servidor)$/i.test(String(e.server))) {
+    displayName = String(e.server).trim();
+  }
+  if (e.label) {
+    var lab = String(e.label).replace(/\s+/g, ' ').trim();
+    if (lab && lab.length < 40) displayName = lab;
+  } else if (calidad) {
+    displayName = provider + ' ' + calidad;
+  }
+
   return {
     url: e.url,
     provider: provider,
     servidor: provider,
     server: provider,
-    name: provider,
+    name: displayName,
     idioma: idioma,
     lang: idioma,
     language: language,
     lang_code: lang_code,
-    //calidad: e.quality || e.calidad || null,
-    //host: e.host || null,
-    //subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
+    calidad: calidad,
+    quality: calidad,
+    host: e.host || null,
+    subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
     tipo: "reproductor",
     fuente: "hackstore"
   };
@@ -9822,24 +9861,141 @@ async function hackstoreFollowPlayPhp(playPath, referer) {
   return null;
 }
 
+function parseHackstorePlayerLabel(raw) {
+  raw = String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!raw) return { server: null, quality: null, label: null, idioma: null };
+  var label = raw;
+  var quality = null;
+  var mQ = raw.match(/\b((?:web-?dl|bluray|bdrip|dvdrip|hdrip|hdtv|cam|ts|hd|sd)?\s*(?:4k|2160p|1080p|720p|480p|360p))\b/i);
+  if (mQ) quality = mQ[1].replace(/\s+/g, ' ').trim();
+  else {
+    var mQ2 = raw.match(/\b(4k|2160p|1080p|720p|480p|360p)\b/i);
+    if (mQ2) quality = mQ2[1];
+  }
+  var server = raw
+    .replace(/\b((?:web-?dl|bluray|bdrip|dvdrip|hdrip|hdtv|cam|ts)?\s*(?:4k|2160p|1080p|720p|480p|360p))\b/ig, ' ')
+    .replace(/\b(hd|sd|fullhd)\b/ig, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!server) server = raw.split(/\s+/)[0] || 'online';
+  var idioma = null;
+  if (/dual/i.test(raw)) idioma = 'Dual';
+  else if (/sub/i.test(raw)) idioma = 'Subtitulado';
+  else if (/cast|espa[nñ]ol\s*spain/i.test(raw)) idioma = 'Castellano';
+  else if (/lat/i.test(raw)) idioma = 'Latino';
+  return { server: server, quality: quality, label: label, idioma: idioma };
+}
+
+function parseHackstoreHtmlMeta(html) {
+  var out = {
+    titulo_latino: null,
+    generos: [],
+    pais: null,
+    paises: [],
+    duracion_texto: null,
+    year: null,
+    director: null,
+    elenco: [],
+    calidad: null
+  };
+  if (!html) return out;
+  function stripTags(s) {
+    return String(s || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(parseInt(n, 10)); })
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  var block = html.match(/T[ií]tulo\s+Latino\s*:[\s\S]{0,2500}?(?:Servidores\s+(?:Online|Descarga)|<\/p>)/i);
+  var blob = block ? block[0] : html;
+  var mTl = blob.match(/T[ií]tulo\s+Latino\s*:\s*(?:<strong>)?([^<\n]+)/i);
+  if (mTl) out.titulo_latino = stripTags(mTl[1]).replace(/,\s*$/, '').trim();
+  var mGen = blob.match(/G[eé]nero\s*:\s*([\s\S]*?)(?:<br|Pa[ií]s\s*:|Duraci[oó]n\s*:|A[nñ]o\s*:)/i);
+  if (mGen) {
+    var gHtml = mGen[1];
+    var tags = gHtml.match(/rel=["']tag["'][^>]*>([^<]+)/gi) || [];
+    if (tags.length) {
+      out.generos = tags.map(function (t) {
+        var mm = t.match(/>([^<]+)$/);
+        return mm ? stripTags(mm[1]) : null;
+      }).filter(Boolean);
+    } else {
+      out.generos = stripTags(gHtml).split(/[,|/]/).map(function (x) { return x.trim(); }).filter(Boolean);
+    }
+  }
+  var mPais = blob.match(/Pa[ií]s\s*:\s*([^<\n]+)/i);
+  if (mPais) {
+    out.pais = stripTags(mPais[1]).replace(/,\s*$/, '').trim();
+    if (out.pais) out.paises = [out.pais];
+  }
+  var mDur = blob.match(/Duraci[oó]n\s*:\s*([^<\n]+)/i);
+  if (mDur) out.duracion_texto = stripTags(mDur[1]).replace(/,\s*$/, '').trim();
+  var mYear = blob.match(/A[nñ]o\s*:\s*(\d{4})/i);
+  if (mYear) out.year = mYear[1];
+  var mDir = blob.match(/Director\s*:\s*([^<\n]+)/i);
+  if (mDir) out.director = stripTags(mDir[1]).replace(/,\s*$/, '').trim();
+  var mEl = blob.match(/Elenco\s*:\s*([^<\n]+)/i);
+  if (mEl) {
+    out.elenco = stripTags(mEl[1]).split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+  }
+  var mCal = html.match(/Calidad\s*:\s*(?:<strong>)?([^<\n]+)/i);
+  if (mCal) out.calidad = stripTags(mCal[1]);
+  return out;
+}
+
 async function hackstoreExtractEmbedsFromHtml(html, pageUrl) {
   var embeds = [];
   var seen = Object.create(null);
-  function add(u, label) {
+  function add(u, meta) {
     if (!u || seen[u]) return;
     seen[u] = true;
-    embeds.push({ url: u, label: label || null });
+    meta = meta || {};
+    embeds.push({
+      url: u,
+      label: meta.label || null,
+      server: meta.server || null,
+      quality: meta.quality || null,
+      calidad: meta.quality || null,
+      idioma: meta.idioma || null
+    });
   }
-  var plays = html.match(/\/play\.php\?[^"'\s<>]+/gi) || [];
-  for (var i = 0; i < plays.length; i++) {
-    var emb = await hackstoreFollowPlayPhp(plays[i].replace(/&amp;/g, '&'), pageUrl);
-    if (emb) add(emb, 'Online');
+
+  // Tabs del player: <a class="playr" data-player-src="/play.php?...">vimeos<span class="source-quality">hd 720p</span></a>
+  var rePlayr = /<a\b[^>]*class=["'][^"']*playr[^"']*["'][^>]*data-player-src=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  var m;
+  var foundPlayr = false;
+  while ((m = rePlayr.exec(html)) !== null) {
+    foundPlayr = true;
+    var src = String(m[1] || '').replace(/&amp;/g, '&').trim();
+    if (!src) continue;
+    if (src.indexOf('http') !== 0) {
+      if (src.charAt(0) !== '/') src = '/' + src;
+      src = HACKSTORE_BASE + src;
+    }
+    var info = parseHackstorePlayerLabel(m[2]);
+    var emb = await hackstoreFollowPlayPhp(src, pageUrl);
+    if (emb) add(emb, info);
   }
+
+  // Fallback: play.php sueltos
+  if (!foundPlayr || !embeds.length) {
+    var plays = html.match(/\/play\.php\?[^"'\s<>]+/gi) || [];
+    for (var i = 0; i < plays.length; i++) {
+      var emb2 = await hackstoreFollowPlayPhp(plays[i].replace(/&amp;/g, '&'), pageUrl);
+      if (emb2) add(emb2, { label: 'Online', server: 'online' });
+    }
+  }
+
   // enlaces directos a hosts conocidos
-  var direct = html.match(/https?:\/\/(?:www\.)?(?:streamwish|voe|vidhide|streamtape|filemoon|mixdrop|dood)[^"'\s<>]+/gi) || [];
+  var direct = html.match(/https?:\/\/(?:www\.)?(?:streamwish|voe|vidhide|streamtape|filemoon|mixdrop|dood|vimeos)[^"'\s<>]+/gi) || [];
   for (var d = 0; d < direct.length; d++) add(direct[d], null);
   return embeds;
 }
+
 
 async function scrapearHackstoreHtml(pageUrl, opts) {
   opts = opts || {};
@@ -9923,12 +10079,23 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
   var mi = html.match(/property=["']og:image["']\s+content=["']([^"']+)["']/i);
   if (mi) poster = mi[1];
 
+  var hsMeta = parseHackstoreHtmlMeta(html);
+  if (hsMeta.titulo_latino) title = hsMeta.titulo_latino;
+
   var tipo = kindPath === 'series' ? 'Serie' : kindPath === 'animes' ? 'Anime' : 'Pelicula';
   var tipoRuta = kindPath === 'series' ? 'serie' : kindPath === 'animes' ? 'anime' : 'pelicula';
 
   var embeds = await hackstoreExtractEmbedsFromHtml(html, page);
   var reproductores = embeds.map(function (e) {
-    return mapHackstoreEmbed({ url: e.url, language: 'Latino', server: 'Online' });
+    return mapHackstoreEmbed({
+      url: e.url,
+      language: e.idioma || 'Latino',
+      idioma: e.idioma || 'Latino',
+      server: e.server || e.label || 'Online',
+      quality: e.quality || e.calidad || null,
+      calidad: e.quality || e.calidad || null,
+      label: e.label || null
+    });
   }).filter(Boolean);
 
   var temporadas = [];
@@ -9969,9 +10136,19 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
     link: page,
     slug: slug,
     titulo: title || slug.replace(/-/g, ' '),
+    titulo_latino: hsMeta.titulo_latino || title || null,
     portada: poster,
     portada_fuente_raw: poster,
     descripcion: desc || '',
+    generos: (hsMeta.generos && hsMeta.generos.length) ? hsMeta.generos : [],
+    genero: (hsMeta.generos && hsMeta.generos.length) ? hsMeta.generos.join(', ') : null,
+    pais: hsMeta.pais || null,
+    paises: hsMeta.paises || [],
+    duracion_texto: hsMeta.duracion_texto || null,
+    year: hsMeta.year || null,
+    director: hsMeta.director || null,
+    elenco: hsMeta.elenco || [],
+    calidad: hsMeta.calidad || null,
     poster_source: 'hackstore',
     url_extract: 'https://moviezone.tvjz.workers.dev/2/' + tipoRuta + '/' + slug,
     url_vid: 'https://moviezone.tvjz.workers.dev/2/' + tipoRuta + '/b/' + slug,
