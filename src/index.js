@@ -11572,9 +11572,17 @@ async function attachTmdbEpisodeBackImgs(detalle) {
 
     // 4) Aplicar (titulo + overview; no tocar back_img si ya existe)
     for (var t = 0; t < temps.length; t++) {
-      var lista =
-        temps[t].episodios || temps[t].lista || temps[t].capitulos || [];
-      if (!Array.isArray(lista)) continue;
+      // Hackstore entrega `episodios` como un NÚMERO (cantidad) y `lista`
+      // como el arreglo real. No usar `episodios || lista`: el número 8 es
+      // truthy y provoca que se salten todos los capítulos de esa temporada.
+      var lista = Array.isArray(temps[t].lista)
+        ? temps[t].lista
+        : Array.isArray(temps[t].episodios)
+          ? temps[t].episodios
+          : Array.isArray(temps[t].capitulos)
+            ? temps[t].capitulos
+            : [];
+      if (!lista.length) continue;
       var sn = Number(temps[t].temporada || temps[t].season || 1) || 1;
       for (var j = 0; j < lista.length; j++) {
         var ep = lista[j];
