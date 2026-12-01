@@ -12145,13 +12145,40 @@ async function attachTmdbEpisodeBackImgs(detalle) {
           if (rawShow && rawShow.id) show = rawShow;
         }
       } catch (_) {}
-      // lookup por imdb a veces devuelve null aunque el show exista.
-      // Primero se intenta la búsqueda directa por nombre.
-      var qMz = String(detalle.titulo || detalle.title || detalle.nombre || '')
-        .replace(/\(\d{4}\)/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!show && qMz) {
+      // lookup por imdb a veces devuelve null / imdb_id incorrecto de la fuente.
+      // Buscar por nombre limpio (sin "2nd Season") — clave para anime por temporadas.
+      function mzCleanQuery(t) {
+        t = String(t || '').replace(/\(\d{4}\)/g, '').replace(/\s+/g, ' ').trim();
+        try {
+          if (typeof cleanAnimeTitle === 'function') t = cleanAnimeTitle(t) || t;
+        } catch (_) {}
+        t = t
+          .replace(/\s*(2nd|3rd|4th|5th)\s*season.*$/i, '')
+          .replace(/\s*season\s*\d+.*$/i, '')
+          .replace(/\s*temporada\s*\d+.*$/i, '')
+          .replace(/\s+\b(II|III|IV)\b\s*$/i, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return t;
+      }
+      function mzNorm(t) {
+        return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+      }
+      var qMzCandidates = [];
+      function pushMzQ(t) {
+        t = mzCleanQuery(t);
+        if (!t || t.length < 2) return;
+        if (qMzCandidates.indexOf(t) === -1) qMzCandidates.push(t);
+      }
+      pushMzQ(detalle.titulo || detalle.title || detalle.nombre || '');
+      pushMzQ(detalle.titulo_original || '');
+      pushMzQ(detalle.titulo_tmdb || '');
+      if (detalle.slug) pushMzQ(String(detalle.slug).replace(/-/g, ' '));
+      // Si el imdb de la fuente no resolvió, no bloquear por mismatch de imdb
+      var imdbLookupFailed = !show;
+
+      for (var qzi = 0; qzi < qMzCandidates.length && !show; qzi++) {
+        var qMz = qMzCandidates[qzi];
         try {
           var mzSearch = await fetch(
             'https://api.tvmaze.com/singlesearch/shows?q=' + encodeURIComponent(qMz),
@@ -12159,21 +12186,31 @@ async function attachTmdbEpisodeBackImgs(detalle) {
           );
           if (mzSearch.ok) {
             var rawSearch = await mzSearch.json();
-            var extImdb = rawSearch && rawSearch.externals && rawSearch.externals.imdb;
-            var nombreBuscado = qMz.toLowerCase();
-            var nombreEncontrado = String(rawSearch && rawSearch.name || '').toLowerCase();
-            if (rawSearch && rawSearch.id &&
-                ((!extImdb || String(extImdb) === String(imdb)) &&
-                 (nombreEncontrado === nombreBuscado || !extImdb))) {
-              show = rawSearch;
+            if (rawSearch && rawSearch.id) {
+              var extImdb = rawSearch.externals && rawSearch.externals.imdb;
+              var nombreBuscado = mzNorm(qMz);
+              var nombreEncontrado = mzNorm(rawSearch.name || '');
+              var nameOk =
+                nombreEncontrado === nombreBuscado ||
+                (nombreEncontrado && nombreBuscado &&
+                  (nombreEncontrado.indexOf(nombreBuscado) === 0 ||
+                   nombreBuscado.indexOf(nombreEncontrado) === 0));
+              // Si el lookup por imdb falló, aceptar match de nombre aunque el imdb difiera
+              // (fuentes a veces traen imdb_id de otra obra / temporada).
+              var imdbOk =
+                !imdb ||
+                !extImdb ||
+                String(extImdb) === String(imdb) ||
+                imdbLookupFailed;
+              if (nameOk && imdbOk) show = rawSearch;
             }
           }
         } catch (_) {}
       }
-      // Último fallback: /search/shows devuelve candidatos con score y externos.
-      // Se valida nombre, año e IMDb para evitar enlazar otra serie homónima.
-      if (!show && qMz) {
+      // Último fallback: /search/shows
+      if (!show && qMzCandidates.length) {
         try {
+          var qMz = qMzCandidates[0];
           var mzSearchList = await fetch(
             'https://api.tvmaze.com/search/shows?q=' + encodeURIComponent(qMz),
             { headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' } }
@@ -12183,21 +12220,34 @@ async function attachTmdbEpisodeBackImgs(detalle) {
             if (Array.isArray(rawList)) {
               var yearHintMz = String(detalle.year || '').match(/(19|20)\d{2}/);
               yearHintMz = yearHintMz ? yearHintMz[0] : null;
-              var qNormMz = qMz.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+              var qNormMz = mzNorm(qMz);
+              var bestMz = null;
+              var bestMzScore = -1;
               for (var mzI = 0; mzI < rawList.length; mzI++) {
                 var candidate = rawList[mzI] && rawList[mzI].show;
                 if (!candidate || !candidate.id) continue;
-                var candidateName = String(candidate.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+                var candidateName = mzNorm(candidate.name || '');
                 var candidateImdb = candidate.externals && candidate.externals.imdb;
                 var candidateYear = String(candidate.premiered || '').slice(0, 4);
-                var imdbMatches = !candidateImdb || String(candidateImdb) === String(imdb);
-                var nameMatches = candidateName === qNormMz;
-                var yearMatches = !yearHintMz || !candidateYear || candidateYear === yearHintMz;
-                if (imdbMatches && nameMatches && yearMatches) {
-                  show = candidate;
-                  break;
+                var sc = 0;
+                if (candidateName === qNormMz) sc += 100;
+                else if (candidateName.indexOf(qNormMz) === 0 || qNormMz.indexOf(candidateName) === 0) sc += 70;
+                else {
+                  var tq = qNormMz.split(' ').filter(function (w) { return w.length > 2; });
+                  var hit = 0;
+                  for (var ti = 0; ti < tq.length; ti++) if (candidateName.indexOf(tq[ti]) !== -1) hit++;
+                  if (hit) sc += hit * 20;
+                }
+                if (imdb && candidateImdb && String(candidateImdb) === String(imdb)) sc += 50;
+                // No penalizar imdb distinto si el lookup por imdb falló
+                if (imdb && candidateImdb && String(candidateImdb) !== String(imdb) && !imdbLookupFailed) sc -= 30;
+                if (yearHintMz && candidateYear && candidateYear === yearHintMz) sc += 15;
+                if (sc > bestMzScore) {
+                  bestMzScore = sc;
+                  bestMz = candidate;
                 }
               }
+              if (bestMz && bestMzScore >= 60) show = bestMz;
             }
           }
         } catch (_) {}
