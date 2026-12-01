@@ -11874,8 +11874,18 @@ async function attachTmdbEpisodeBackImgs(detalle) {
       var cur = map[key] || (map[key] = {});
       if (title) {
         title = String(title).trim();
-        if (title && (!corregirMetaEpisodios || !esTituloEpisodioGenerico(title, s, e))) {
-          if (preferText || !cur.title || (corregirMetaEpisodios && esTituloEpisodioGenerico(cur.title, s, e))) cur.title = title;
+        // Nunca guardar "Episodio 1" / "Episode 1" / "T1 E1": slimEpisodio los borra
+        // y TMDB es-MX suele mandar eso pisando el nombre real de Cinemeta/TVMaze.
+        var generico = esTituloEpisodioGenerico(title, s, e);
+        if (title && !generico) {
+          if (
+            preferText ||
+            !cur.title ||
+            esTituloEpisodioGenerico(cur.title, s, e)
+          ) {
+            // preferText solo pisa si el nuevo título también es real
+            cur.title = title;
+          }
         }
       }
       if (overview) {
@@ -12095,7 +12105,7 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         var needsTitle = corregirMetaEpisodios
           ? esTituloEpisodioGenerico(curTit, sn, en)
           : (!curTit || /^episodio\s*\d+$/i.test(String(curTit).trim()) || /^episode\s*\d+$/i.test(String(curTit).trim()) || /^\d+$/.test(String(curTit).trim()));
-        if (needsTitle && info.title) {
+        if (needsTitle && info.title && !esTituloEpisodioGenerico(info.title, sn, en)) {
           ep.titulo = info.title;
           ep.nombre = info.title;
           ep.title = info.title;
