@@ -8560,7 +8560,13 @@ function formatearDetalleRespuesta(item, origin) {
   if (item.idiomas) out.idiomas = item.idiomas;
   if (item.titulos_alternativos) out.titulos_alternativos = item.titulos_alternativos;
   if (item.ultimo_episodio) out.ultimo_episodio = item.ultimo_episodio;
-  if (item.titulo_latino) out.titulo_latino = item.titulo_latino;
+  if (item.titulo_latino) {
+    out.titulo_latino = (typeof limpiarTituloHackstore === 'function')
+      ? (limpiarTituloHackstore(item.titulo_latino) || item.titulo_latino)
+      : item.titulo_latino;
+  }
+  if (item.titulo_original) out.titulo_original = item.titulo_original;
+
   if (item.director) out.director = item.director;
   if (item.elenco && item.elenco.length) out.elenco = item.elenco;
   if (item.pais) out.pais = item.pais;
@@ -9315,6 +9321,24 @@ function hackstoreKindToTipo(kind) {
   if (k === 'anime') return 'Anime';
   return 'Pelicula';
 }
+
+/** Limpia basura típica de títulos Hackstore/WordPress */
+function limpiarTituloHackstore(tt) {
+  tt = String(tt || '').trim();
+  if (!tt) return '';
+  tt = tt
+    .replace(/^Descargar\s+(serie|pel[ií]cula|anime|ova|ona)?\s*/i, '')
+    .replace(/^Ver\s+(serie|pel[ií]cula|online)?\s*/i, '')
+    .replace(/\s*Descargar\s+Espa[nñ]ol\s+Latino.*/i, '')
+    .replace(/\s*Online\s+Gratis.*/i, '')
+    .replace(/\s*Ver\s+Online.*/i, '')
+    .replace(/\s*[-|–]\s*HACKSTORE.*$/i, '')
+    .replace(/\s*[-|–]\s*Hackstore.*$/i, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return tt;
+}
+
 function mapHackstoreListItem(it, origin) {
   if (!it) return null;
   var kind = String(it.kind || 'movie').toLowerCase();
@@ -9324,11 +9348,8 @@ function mapHackstoreListItem(it, origin) {
   var url = (origin || '') + '/2/' + kindPath + '/' + encodeURIComponent(slug);
   if (it.tmdb_id) url += '?tmdb_id=' + encodeURIComponent(it.tmdb_id);
   function cleanHsTitle(tt) {
-    tt = String(tt || '').trim();
-    tt = tt.replace(/\s*Descargar\s+Espa[nñ]ol\s+Latino.*/i, '');
-    tt = tt.replace(/\s*Online\s+Gratis.*/i, '');
-    tt = tt.replace(/\s*Ver\s+Online.*/i, '');
-    return tt.trim() || slug;
+    tt = limpiarTituloHackstore(tt);
+    return tt || slug;
   }
   var titleHs = cleanHsTitle(it.title || it.original_title || slug);
   return {
@@ -9372,11 +9393,8 @@ function mapHackstoreDetalle(it, origin, extras) {
     link: HACKSTORE_BASE + '/' + (kind === 'tvshow' ? 'series' : kind === 'anime' ? 'animes' : 'peliculas') + '/' + slug,
     slug: slug,
     titulo: (function () {
-      var tt = String(it.title || it.original_title || slug || '').trim();
-      tt = tt.replace(/\s*Descargar\s+Espa\S*ol\s+Latino.*/i, '');
-      tt = tt.replace(/\s*Online\s+Gratis.*/i, '');
-      tt = tt.replace(/\s*Ver\s+Online.*/i, '');
-      return tt.trim() || slug;
+      var tt = limpiarTituloHackstore(it.title || it.original_title || slug || '');
+      return tt || slug;
     })(),
     titulo_original: it.original_title || null,
     portada: hackstoreImg(it.poster_path, 'w500'),
@@ -9416,7 +9434,7 @@ function mapHackstoreDetalle(it, origin, extras) {
       if (typeof it.cast === 'string') return it.cast.split(',').map(function (x) { return x.trim(); }).filter(Boolean);
       return [];
     })(),
-    titulo_latino: it.title_latino || it.titulo_latino || it.title || null,
+    titulo_latino: limpiarTituloHackstore(it.title_latino || it.titulo_latino || it.title || '') || null,
     playable: !!it.playable,
     downloadable: !!it.downloadable,
     number_of_seasons: it.number_of_seasons || it.available_seasons || null,
@@ -9892,6 +9910,7 @@ function parseHackstorePlayerLabel(raw) {
 function parseHackstoreHtmlMeta(html) {
   var out = {
     titulo_latino: null,
+    titulo_original: null,
     generos: [],
     pais: null,
     paises: [],
@@ -9916,7 +9935,9 @@ function parseHackstoreHtmlMeta(html) {
   var block = html.match(/T[ií]tulo\s+Latino\s*:[\s\S]{0,2500}?(?:Servidores\s+(?:Online|Descarga)|<\/p>)/i);
   var blob = block ? block[0] : html;
   var mTl = blob.match(/T[ií]tulo\s+Latino\s*:\s*(?:<strong>)?([^<\n]+)/i);
-  if (mTl) out.titulo_latino = stripTags(mTl[1]).replace(/,\s*$/, '').trim();
+  if (mTl) out.titulo_latino = limpiarTituloHackstore(stripTags(mTl[1]).replace(/,\s*$/, ''));
+  var mOrig = blob.match(/T[ií]tulo\s+original\s*:\s*([^<\n]+)/i);
+  if (mOrig) out.titulo_original = stripTags(mOrig[1]).replace(/,\s*$/, '').trim();
   var mGen = blob.match(/G[eé]nero\s*:\s*([\s\S]*?)(?:<br|Pa[ií]s\s*:|Duraci[oó]n\s*:|A[nñ]o\s*:)/i);
   if (mGen) {
     var gHtml = mGen[1];
@@ -10074,7 +10095,7 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
   var title = null;
   var mt = html.match(/property=["']og:title["']\s+content=["']([^"']+)["']/i) ||
            html.match(/<title>([^<]+)/i);
-  if (mt) title = mt[1].replace(/\s*[\|-].*$/, '').replace(/Pelicula\s+/i, '').replace(/Serie\s+/i, '').trim();
+  if (mt) title = limpiarTituloHackstore(mt[1].replace(/\s*[\|-].*$/, '').replace(/Pelicula\s+/i, '').replace(/Serie\s+/i, ''));
   var desc = null;
   var md = html.match(/property=["']og:description["']\s+content=["']([^"']+)["']/i);
   if (md) desc = md[1];
@@ -10083,7 +10104,8 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
   if (mi) poster = mi[1];
 
   var hsMeta = parseHackstoreHtmlMeta(html);
-  if (hsMeta.titulo_latino) title = hsMeta.titulo_latino;
+  if (hsMeta.titulo_latino) title = limpiarTituloHackstore(hsMeta.titulo_latino);
+  else if (title) title = limpiarTituloHackstore(title);
 
   var tipo = kindPath === 'series' ? 'Serie' : kindPath === 'animes' ? 'Anime' : 'Pelicula';
   var tipoRuta = kindPath === 'series' ? 'serie' : kindPath === 'animes' ? 'anime' : 'pelicula';
@@ -10139,7 +10161,8 @@ async function scrapearHackstoreHtml(pageUrl, opts) {
     link: page,
     slug: slug,
     titulo: title || slug.replace(/-/g, ' '),
-    titulo_latino: hsMeta.titulo_latino || title || null,
+    titulo_latino: limpiarTituloHackstore(hsMeta.titulo_latino || title || '') || null,
+    titulo_original: hsMeta.titulo_original || null,
     portada: poster,
     portada_fuente_raw: poster,
     descripcion: desc || '',
