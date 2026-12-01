@@ -7111,124 +7111,212 @@ async function buscarMetaImdb(titulo, tipoHint, yearHint, opts) {
   }
 }
 
+
+/** Limpia títulos de anime (estilo Kinox) para mejorar match TMDB */
+function cleanAnimeTitle(title) {
+  return String(title || '')
+    .replace(/\s*[\[\(].*?[\]\)]\s*/g, ' ')
+    .replace(/\s*(TV|OVA|ONA|Special|Season\s*\d+|\d+(st|nd|rd|th)\s*Season|Temporada\s*\d+)\s*/gi, ' ')
+    .replace(/\s+\b(II|III|IV|2|3|4)\b\s*$/i, '')
+    .replace(/\s*[：:]\s*.*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Variantes de título para búsqueda meta (Kinox-style) */
+function variantesTituloMejoradas(titulo, original, english) {
+  var out = [];
+  var seen = Object.create(null);
+  function add(t) {
+    t = String(t || '').replace(/\s+/g, ' ').trim();
+    if (!t || t.length < 2) return;
+    var k = t.toLowerCase();
+    if (seen[k]) return;
+    seen[k] = 1;
+    out.push(t);
+  }
+  var t0 = String(titulo || '').trim();
+  var t1 = cleanAnimeTitle(t0);
+  add(t0);
+  if (t1 && t1 !== t0) add(t1);
+  if (original) add(original);
+  if (english) add(english);
+  add(t0.replace(/\(\s*\d{4}\s*\)/g, '').trim());
+  if (t1) add(t1.replace(/\(\s*\d{4}\s*\)/g, '').trim());
+  function maybePrefix(s) {
+    s = String(s || '');
+    var idx = s.indexOf(':');
+    if (idx < 1) return;
+    var left = s.slice(0, idx).trim();
+    if (left.split(/\s+/).filter(Boolean).length >= 3 || left.length >= 18) add(left);
+  }
+  maybePrefix(t0);
+  maybePrefix(original);
+  // También reutilizar variantesTitulo si existe
+  try {
+    if (typeof variantesTitulo === 'function') {
+      var extra = variantesTitulo(t0) || [];
+      for (var i = 0; i < extra.length; i++) add(extra[i]);
+    }
+  } catch (eV) {}
+  return out;
+}
+
 /** TMDB oficial si hay TMDB_API_KEY en el Worker */
-async function buscarMetaTmdbApi(titulo, tipoHint, yearHint) {
+async function buscarMetaTmdbApi(titulo, tipoHint, yearHint, opts) {
+  opts = opts || {};
   var key = __TMDB_KEY__ || null;
   if (!key) return null;
-  var q = String(titulo || '').replace(/\(\d{4}\)/g, '').trim();
-  if (!q) return null;
 
+  var queries = [];
   try {
-    var isTv = /serie|anime|tv/i.test(String(tipoHint || ''));
-    var path = isTv ? 'search/tv' : 'search/movie';
-    var url = 'https://api.themoviedb.org/3/' + path +
-      '?api_key=' + encodeURIComponent(key) +
-      '&language=es-ES&query=' + encodeURIComponent(q);
-    var res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 9000);
-    if (!res.ok) return null;
-    var data = await res.json();
-    var results = Array.isArray(data.results) ? data.results : [];
-
-    // Si no encontró en el tipo esperado, probar el otro tipo.
-    if (!results.length) {
-      isTv = !isTv;
-      path = isTv ? 'search/tv' : 'search/movie';
-      url = 'https://api.themoviedb.org/3/' + path +
-        '?api_key=' + encodeURIComponent(key) +
-        '&language=es-ES&query=' + encodeURIComponent(q);
-      res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 9000);
-      if (res.ok) {
-        data = await res.json();
-        results = Array.isArray(data.results) ? data.results : [];
-      }
-    }
-    if (!results.length) return null;
-
-    var wantedTitle = normalizarTituloKey(q);
-    var wantedYear = yearHint ? String(yearHint).match(/\d{4}/) : null;
-    wantedYear = wantedYear ? wantedYear[0] : null;
-    var best = null;
-    var bestScore = -999;
-
-    for (var ri = 0; ri < results.length; ri++) {
-      var r = results[ri] || {};
-      var candidateTitle = normalizarTituloKey(r.title || r.name || '');
-      var release = r.release_date || r.first_air_date || '';
-      var candidateYear = release ? String(release).slice(0, 4) : null;
-      var score = 0;
-      // Título idéntico
-      if (candidateTitle === wantedTitle) {
-        score += 200;
-      }
-
-      if (candidateTitle === wantedTitle) score += 100;
-      else if (candidateTitle.indexOf(wantedTitle) !== -1 || wantedTitle.indexOf(candidateTitle) !== -1) score += 55;
-      else {
-        var wa = wantedTitle.split(' ').filter(function (x) { return x.length > 2; });
-        var wb = candidateTitle.split(' ');
-        var common = 0;
-        for (var wi = 0; wi < wa.length; wi++) if (wb.indexOf(wa[wi]) !== -1) common++;
-        score += common * 12;
-      }
-
-      if (wantedYear && candidateYear) {
-        if (wantedYear === candidateYear) score += 45;
-        else score -= 55;
-      } else if (!wantedYear && candidateYear) {
-        score += 3;
-      }
-
-      if (isTv && r.name) score += 8;
-      if (!isTv && r.title) score += 8;
-      if (r.poster_path) score += 5;
-      if (r.overview) score += 3;
-      if (r.vote_count) score += Math.min(5, Number(r.vote_count) > 100 ? 5 : 1);
-
-      if (score > bestScore) {
-        bestScore = score;
-        best = r;
-      }
-    }
-
-    // No usar un resultado vagamente parecido.
-    if (!best || bestScore < 45) return null;
-
-    var title = best.title || best.name || q;
-    var overview = best.overview || null;
-    var poster = best.poster_path ? imgTmdb(best.poster_path, 'w500') : null;
-    var backdrop = best.backdrop_path ? imgTmdb(best.backdrop_path, 'w780') : null;
-    var release = best.release_date || best.first_air_date || null;
-
-    var GENRE_MAP = {
-      28: 'Acción', 12: 'Aventura', 16: 'Animación', 35: 'Comedia', 80: 'Crimen',
-      99: 'Documental', 18: 'Drama', 10751: 'Familia', 14: 'Fantasía', 36: 'Historia',
-      27: 'Terror', 10402: 'Música', 9648: 'Misterio', 10749: 'Romance', 878: 'Ciencia ficción',
-      10770: 'Película de TV', 53: 'Suspenso', 10752: 'Bélica', 37: 'Western',
-      10759: 'Action & Adventure', 10765: 'Sci-Fi & Fantasy'
-    };
-    var gens = (best.genre_ids || []).map(function (id) { return GENRE_MAP[id] || null; }).filter(Boolean);
-
-    return {
-      tmdb_id: best.id || null,
-      imdb_id: null,
-      titulo_tmdb: title,
-      portada_tmdb: poster,
-      backdrop: backdrop,
-      calificacion: best.vote_average != null ? Number(best.vote_average) : null,
-      descripcion: overview,
-      generos: gens,
-      fecha_estreno: release,
-      year: release ? String(release).slice(0, 4) : null,
-      titulo_original: best.original_title || best.original_name || null,
-      votos: best.vote_count || null,
-      duracion: null,
-      status: null,
-      tagline: null,
-      slug_tmdb: null
-    };
-  } catch (e) {
-    return null;
+    queries = variantesTituloMejoradas(
+      titulo,
+      opts.original || opts.titulo_original || null,
+      opts.english || opts.titulo_ingles || null
+    );
+  } catch (eQ) {
+    queries = [String(titulo || '').replace(/\(\d{4}\)/g, '').trim()].filter(Boolean);
   }
+  if (!queries.length) {
+    var q0 = String(titulo || '').replace(/\(\d{4}\)/g, '').trim();
+    if (q0) queries = [q0];
+  }
+  if (!queries.length) return null;
+
+  var isTvPrefer = /serie|anime|tv|dorama/i.test(String(tipoHint || ''));
+  var yWanted = yearHint ? String(yearHint).match(/(19|20)\d{2}/) : null;
+  yWanted = yWanted ? yWanted[0] : null;
+
+  var best = null;
+  var bestScore = -999;
+  var bestIsTv = isTvPrefer;
+
+  for (var qi = 0; qi < queries.length; qi++) {
+    var q = queries[qi];
+    if (!q) continue;
+    // Probar tipo preferido y, si no hay hits, el otro
+    var tryTvOrder = isTvPrefer ? [true, false] : [false, true];
+    for (var ti = 0; ti < tryTvOrder.length; ti++) {
+      var isTv = tryTvOrder[ti];
+      try {
+        var path = isTv ? 'search/tv' : 'search/movie';
+        var url =
+          'https://api.themoviedb.org/3/' + path +
+          '?api_key=' + encodeURIComponent(key) +
+          '&language=es-MX&query=' + encodeURIComponent(q);
+        if (yWanted) {
+          url += isTv
+            ? '&first_air_date_year=' + encodeURIComponent(yWanted)
+            : '&year=' + encodeURIComponent(yWanted);
+        }
+        var res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 9000);
+        if (!res || !res.ok) continue;
+        var data = await res.json();
+        var results = Array.isArray(data.results) ? data.results : [];
+        if (!results.length) continue;
+
+        var qn = (typeof normalizarTituloKey === 'function')
+          ? normalizarTituloKey(q)
+          : String(q).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+        for (var ri = 0; ri < results.length; ri++) {
+          var r = results[ri] || {};
+          var candidateTitle = (typeof normalizarTituloKey === 'function')
+            ? normalizarTituloKey(r.title || r.name || '')
+            : String(r.title || r.name || '').toLowerCase();
+          var candidateOrig = (typeof normalizarTituloKey === 'function')
+            ? normalizarTituloKey(r.original_title || r.original_name || '')
+            : String(r.original_title || r.original_name || '').toLowerCase();
+          var release = r.release_date || r.first_air_date || '';
+          var candidateYear = release ? String(release).slice(0, 4) : null;
+          var score = 0;
+
+          // Coincidencia exacta (prioridad Kinox)
+          if (candidateTitle === qn || candidateOrig === qn) score += 200;
+          else if (
+            candidateTitle && qn &&
+            (candidateTitle.indexOf(qn) !== -1 || qn.indexOf(candidateTitle) !== -1)
+          ) {
+            score += 60;
+          } else {
+            var wa = qn.split(' ').filter(function (x) { return x.length > 2; });
+            var wb = candidateTitle.split(' ');
+            var common = 0;
+            for (var wi = 0; wi < wa.length; wi++) {
+              if (wb.indexOf(wa[wi]) !== -1) common++;
+            }
+            score += common * 15;
+          }
+
+          if (yWanted && candidateYear) {
+            if (yWanted === candidateYear) score += 50;
+            else score -= 40;
+          } else if (!yWanted && candidateYear) {
+            score += 3;
+          }
+
+          if (isTv && r.name) score += 8;
+          if (!isTv && r.title) score += 8;
+          if (r.poster_path) score += 5;
+          if (r.overview) score += 3;
+          if (r.vote_count) score += Math.min(5, Number(r.vote_count) > 100 ? 5 : 1);
+
+          if (score > bestScore) {
+            bestScore = score;
+            best = r;
+            bestIsTv = isTv;
+          }
+        }
+        // Match fuerte → salir
+        if (bestScore >= 150) break;
+      } catch (eTry) { /* next */ }
+    }
+    if (bestScore >= 150) break;
+  }
+
+  // Umbral más bajo que el original (45 → 35) para cubrir más títulos
+  if (!best || bestScore < 35) return null;
+
+  var title = best.title || best.name || String(titulo || '');
+  var overview = best.overview || null;
+  var poster = best.poster_path
+    ? (typeof imgTmdb === 'function' ? imgTmdb(best.poster_path, 'w500') : ('https://image.tmdb.org/t/p/w500' + best.poster_path))
+    : null;
+  var backdrop = best.backdrop_path
+    ? (typeof imgTmdb === 'function' ? imgTmdb(best.backdrop_path, 'original') : ('https://image.tmdb.org/t/p/original' + best.backdrop_path))
+    : null;
+  var release = best.release_date || best.first_air_date || null;
+
+  var GENRE_MAP = {
+    28: 'Acción', 12: 'Aventura', 16: 'Animación', 35: 'Comedia', 80: 'Crimen',
+    99: 'Documental', 18: 'Drama', 10751: 'Familia', 14: 'Fantasía', 36: 'Historia',
+    27: 'Terror', 10402: 'Música', 9648: 'Misterio', 10749: 'Romance', 878: 'Ciencia ficción',
+    10770: 'Película de TV', 53: 'Suspenso', 10752: 'Bélica', 37: 'Western',
+    10759: 'Action & Adventure', 10765: 'Sci-Fi & Fantasy'
+  };
+  var gens = (best.genre_ids || []).map(function (id) { return GENRE_MAP[id] || null; }).filter(Boolean);
+
+  return {
+    tmdb_id: best.id || null,
+    imdb_id: null,
+    titulo_tmdb: title,
+    portada_tmdb: poster,
+    backdrop: backdrop,
+    calificacion: best.vote_average != null ? Number(best.vote_average) : null,
+    descripcion: overview,
+    generos: gens,
+    fecha_estreno: release,
+    year: release ? String(release).slice(0, 4) : null,
+    titulo_original: best.original_title || best.original_name || null,
+    votos: best.vote_count || null,
+    duracion: null,
+    status: null,
+    tagline: null,
+    slug_tmdb: null,
+    _match_score: bestScore,
+    _is_tv: bestIsTv
+  };
 }
 
 var __TMDB_KEY__ = null; // se asigna en handleRequest desde env
@@ -7667,7 +7755,7 @@ async function metaTmdbParaTitulo(titulo, tipoHint, yearHint) {
   var maxVarTmdb = lightMeta ? 1 : 3;
   for (var t = 0; t < Math.min(variantes.length, maxVarTmdb); t++) {
     try {
-      var mTmdb = await buscarMetaTmdbApi(variantes[t], tipoHint, yearHint);
+      var mTmdb = await buscarMetaTmdbApi(variantes[t], tipoHint, yearHint, {});
       if (mTmdb) {
         meta = completar(meta, mTmdb);
         if (meta.tmdb_id && meta.descripcion && meta.portada_tmdb) break;
@@ -9001,10 +9089,79 @@ async function enriquecerDetalleConTmdb(detalle, tipoRuta) {
 
     // Con id → Cinemeta para metadatos; imágenes se completan después con TMDB.
     if (detalle.imdb_id) {
-      return await enriquecerSoloCinemeta(detalle, tipo);
+      detalle = await enriquecerSoloCinemeta(detalle, tipo);
     }
 
-    // Sin IMDb ID: conservar los datos e imágenes originales de la fuente.
+    // ============================================================
+    // Kinox-style: SIEMPRE intentar TMDB para rellenar huecos
+    // (aunque no haya imdb_id). Nunca pisa datos buenos de la fuente.
+    // ============================================================
+    try {
+      var descActual = String(detalle.descripcion || detalle.descripcion_fuente || '').trim();
+      var descBasura = false;
+      try {
+        descBasura = typeof esDescripcionBasura === 'function' && esDescripcionBasura(descActual);
+      } catch (eB) {
+        descBasura = !descActual || descActual.length < 40;
+      }
+      var faltaAlgo =
+        !descActual ||
+        descBasura ||
+        !detalle.backdrop ||
+        !detalle.portada ||
+        (detalle.calificacion == null && detalle.rating == null) ||
+        !detalle.generos ||
+        !detalle.generos.length ||
+        !detalle.year;
+
+      if (faltaAlgo && (__TMDB_KEY__ || null)) {
+        var alts = detalle.titulos_alternativos || {};
+        var metaT = await buscarMetaTmdbApi(
+          detalle.titulo || detalle.title || detalle.nombre || '',
+          tipo,
+          detalle.year || null,
+          {
+            original: detalle.titulo_original || null,
+            english: alts.ingles || alts.english || null,
+            titulo_original: detalle.titulo_original || null,
+            titulo_ingles: alts.ingles || null
+          }
+        );
+        if (metaT) {
+          if ((!descActual || descBasura) && metaT.descripcion) {
+            detalle.descripcion = metaT.descripcion;
+          }
+          if (!detalle.backdrop && metaT.backdrop) {
+            detalle.backdrop = metaT.backdrop;
+          }
+          if (metaT.portada_tmdb) {
+            detalle.portada_tmdb = metaT.portada_tmdb;
+            if (!detalle.portada) {
+              detalle.portada = metaT.portada_tmdb;
+              detalle.poster_source = detalle.poster_source || 'tmdb';
+            }
+          }
+          if (detalle.calificacion == null && detalle.rating == null && metaT.calificacion != null) {
+            detalle.calificacion = metaT.calificacion;
+            detalle.rating = metaT.calificacion;
+            if (!detalle.rating_source) detalle.rating_source = 'tmdb';
+          }
+          if ((!detalle.generos || !detalle.generos.length) && metaT.generos && metaT.generos.length) {
+            detalle.generos = metaT.generos;
+            detalle.genero = metaT.generos.join(', ');
+          }
+          if (!detalle.year && metaT.year) detalle.year = metaT.year;
+          if (!detalle.fecha_estreno && metaT.fecha_estreno) {
+            detalle.fecha_estreno = metaT.fecha_estreno;
+          }
+          if (!detalle.tmdb_id && metaT.tmdb_id) detalle.tmdb_id = metaT.tmdb_id;
+          if (!detalle.titulo_original && metaT.titulo_original) {
+            detalle.titulo_original = metaT.titulo_original;
+          }
+        }
+      }
+    } catch (eTmdbFill) { /* no bloquear detalle */ }
+
     return detalle;
   } catch (e) {
     return detalle;
