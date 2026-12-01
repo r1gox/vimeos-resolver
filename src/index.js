@@ -446,8 +446,11 @@ async function resolverImdbIdPorTitulo(titulo, tipoHint, yearHint) {
         if (year && m.year && String(m.year).indexOf(year) !== -1) score += 40;
         if (!best || score > best.score) best = { id: String(id), score: score };
       }
-      if (best && best.score >= 50) return best.id;
+      // Umbral más bajo: animes con nombre distinto al de IMDb (Dogulwang → Tomb Raider King)
+      if (best && best.score >= 40) return best.id;
+      if (best && metas.length === 1) return best.id;
       if (best && !year) return best.id; // sin año, primer match razonable
+      if (best && best.score >= 20) return best.id;
     } catch (e) {}
   }
   return null;
@@ -11801,25 +11804,62 @@ async function attachTmdbEpisodeBackImgs(detalle) {
     // ese era el motivo por el que se abandonaba el enriquecimiento antes de usar la API key.
     var tmdbIdDirecto = detalle.tmdb_id || (detalle.tmdb && detalle.tmdb.id) || null;
     if (imdb && !/^tt\d+$/i.test(imdb)) imdb = null;
-    // Series y animes: si no hay imdb/tmdb, resolver por título (AnimeAV1 a menudo no trae imdb_id)
+    // Series y animes: si no hay imdb/tmdb, probar varios nombres (AnimeAV1 sin imdb_id)
     if (!imdb && !tmdbIdDirecto) {
       try {
-        var tituloSerieMeta = detalle.titulo || detalle.title || detalle.nombre ||
-          (detalle.titulo_original ? String(detalle.titulo_original) : '') ||
-          (detalle.slug ? String(detalle.slug).replace(/-\d{4}$/, '').replace(/-/g, ' ') : '');
-        // Preferir aka en inglés si viene en el detalle (mejor match Cinemeta/TVMaze)
-        if (detalle.aka && typeof detalle.aka === 'object') {
-          var akaEn = detalle.aka['en-us'] || detalle.aka.en || detalle.aka['en-US'];
-          if (akaEn) tituloSerieMeta = akaEn;
+        var candidatos = [];
+        function pushCand(t) {
+          t = String(t || '').replace(/\(\d{4}\)/g, '').replace(/\s+/g, ' ').trim();
+          if (!t || t.length < 2) return;
+          if (candidatos.indexOf(t) === -1) candidatos.push(t);
         }
-        var imdbResuelto = await resolverImdbIdPorTitulo(
-          tituloSerieMeta,
-          detalle.tipo || (esAnimeMeta ? 'anime' : 'serie'),
-          detalle.year || null
-        );
-        if (imdbResuelto && /^tt\d+$/i.test(String(imdbResuelto))) {
-          imdb = String(imdbResuelto);
-          detalle.imdb_id = imdb;
+        if (detalle.aka && typeof detalle.aka === 'object') {
+          pushCand(detalle.aka['en-us'] || detalle.aka.en || detalle.aka['en-US']);
+          pushCand(detalle.aka['ja-jp'] || detalle.aka.ja);
+          Object.keys(detalle.aka).forEach(function (k) { pushCand(detalle.aka[k]); });
+        }
+        pushCand(detalle.titulo || detalle.title || detalle.nombre);
+        pushCand(detalle.titulo_original);
+        if (detalle.slug) pushCand(String(detalle.slug).replace(/-\d{4}$/, '').replace(/-/g, ' '));
+
+        var tipoHintRes = detalle.tipo || (esAnimeMeta ? 'anime' : 'serie');
+        var yearHintRes = detalle.year || null;
+        for (var ci = 0; ci < candidatos.length && !imdb; ci++) {
+          var imdbResuelto = await resolverImdbIdPorTitulo(candidatos[ci], tipoHintRes, yearHintRes);
+          if (imdbResuelto && /^tt\d+$/i.test(String(imdbResuelto))) {
+            imdb = String(imdbResuelto);
+            detalle.imdb_id = imdb;
+            break;
+          }
+          // sin filtro de año
+          if (yearHintRes) {
+            imdbResuelto = await resolverImdbIdPorTitulo(candidatos[ci], tipoHintRes, null);
+            if (imdbResuelto && /^tt\d+$/i.test(String(imdbResuelto))) {
+              imdb = String(imdbResuelto);
+              detalle.imdb_id = imdb;
+              break;
+            }
+          }
+        }
+        // TVMaze por nombre si Cinemeta no matchea
+        if (!imdb) {
+          for (var ti = 0; ti < candidatos.length && !imdb; ti++) {
+            try {
+              var mzR = await fetch(
+                'https://api.tvmaze.com/singlesearch/shows?q=' + encodeURIComponent(candidatos[ti]),
+                { headers: { Accept: 'application/json', 'User-Agent': 'MovieZoneMeta/1.0' } }
+              );
+              if (!mzR.ok) continue;
+              var mzShow = await mzR.json();
+              var mzImdb = mzShow && mzShow.externals && mzShow.externals.imdb;
+              if (mzImdb && /^tt\d+$/i.test(String(mzImdb))) {
+                imdb = String(mzImdb);
+                detalle.imdb_id = imdb;
+                if (mzShow.id) detalle._tvmaze_id = mzShow.id;
+                break;
+              }
+            } catch (_) {}
+          }
         }
       } catch (_) {}
     }
