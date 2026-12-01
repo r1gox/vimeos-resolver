@@ -11886,7 +11886,62 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         }
       } catch (_) {}
     }
-    if ((!imdb || !/^tt\d+$/i.test(imdb)) && !tmdbIdDirecto) return detalle;
+    // Aunque no exista IMDb/TMDB, TVMaze puede resolver la serie por título.
+    // No salir aquí: ese return anticipado dejaba episodios sin título/overview
+    // cuando una fuente no proporcionaba identificadores externos.
+
+    // AnimeAV1: consultar el JSON propio de cada episodio cuando sus stubs
+    // no incluyen metadatos. El endpoint /media/{slug}/{ep}/__data.json
+    // contiene episode.title y episode.overview en los capítulos disponibles.
+    var esAnimeAv1Meta = /animeav1/i.test(String(detalle.fuente || '')) ||
+      String(detalle.source_id || '') === '4';
+    if (esAnimeAv1Meta && detalle.slug && Array.isArray(temps) && temps.length) {
+      var tareasAnime = [];
+      for (var at = 0; at < temps.length; at++) {
+        var tempAnime = temps[at];
+        if (!tempAnime) continue;
+        var slugAnime = tempAnime.slug_media || detalle.slug;
+        var numTempAnime = Number(tempAnime.temporada || tempAnime.season || 1) || 1;
+        var listaAnime = Array.isArray(tempAnime.lista) ? tempAnime.lista :
+          (Array.isArray(tempAnime.episodios) ? tempAnime.episodios :
+          (Array.isArray(tempAnime.capitulos) ? tempAnime.capitulos : []));
+        for (var ae = 0; ae < listaAnime.length; ae++) {
+          var epAnime = listaAnime[ae];
+          if (!epAnime || typeof epAnime !== 'object') continue;
+          var numEpAnime = Number(epAnime.episodio || epAnime.episode || epAnime.number || epAnime.episode_number) || 0;
+          if (!numEpAnime) continue;
+          var tituloAnimeActual = epAnime.titulo || epAnime.title || epAnime.nombre || epAnime.name || '';
+          var overviewAnimeActual = epAnime.overview || epAnime.descripcion || epAnime.sinopsis || epAnime.description || '';
+          var tituloAnimeGenerico = !tituloAnimeActual || esTituloEpisodioGenerico(tituloAnimeActual, numTempAnime, numEpAnime) ||
+            /^episodio\s*\d+$/i.test(String(tituloAnimeActual).trim()) || /^episode\s*\d+$/i.test(String(tituloAnimeActual).trim());
+          if (tituloAnimeGenerico || !String(overviewAnimeActual).trim()) {
+            tareasAnime.push({ ep: epAnime, slug: slugAnime, numero: numEpAnime, temporada: numTempAnime });
+          }
+        }
+      }
+      // Limitar concurrencia para no saturar AnimeAV1 ni al Worker.
+      for (var ab = 0; ab < tareasAnime.length; ab += 8) {
+        var loteAnime = tareasAnime.slice(ab, ab + 8);
+        await Promise.all(loteAnime.map(async function (tarea) {
+          try {
+            var rawAnimeEp = await fetchAnimeAv1Data('/media/' + encodeURIComponent(tarea.slug) + '/' + tarea.numero + '/__data.json');
+            var dataAnimeEp = decodeSvelteKitData(rawAnimeEp);
+            var metaAnimeEp = (dataAnimeEp && dataAnimeEp.episode) || {};
+            var tituloAnimeEp = metaAnimeEp.title || metaAnimeEp.name || metaAnimeEp.titleEnglish ||
+              metaAnimeEp.title_english || metaAnimeEp.englishTitle || metaAnimeEp.titleJapanese || null;
+            var overviewAnimeEp = metaAnimeEp.overview || metaAnimeEp.synopsis || metaAnimeEp.description || metaAnimeEp.summary || null;
+            if (tituloAnimeEp && esTituloEpisodioGenerico(tituloAnimeEp, tarea.temporada, tarea.numero)) tituloAnimeEp = null;
+            if (tituloAnimeEp) {
+              tarea.ep.titulo = String(tituloAnimeEp).trim();
+              tarea.ep.title = tarea.ep.titulo;
+            }
+            if (overviewAnimeEp) {
+              tarea.ep.overview = String(overviewAnimeEp).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            }
+          } catch (_) {}
+        }));
+      }
+    }
 
     // map["sxe"] = { title, overview, still }
     var map = Object.create(null);
@@ -12058,6 +12113,37 @@ async function attachTmdbEpisodeBackImgs(detalle) {
             var fData = await fRes.json();
             var tvHits = (fData && fData.tv_results) || [];
             if (tvHits.length) tmdbId = tvHits[0].id;
+          }
+        }
+        // Si no hay IMDb ni tmdb_id, buscar la serie directamente por título.
+        // Exigir coincidencia normalizada del nombre para evitar episodios de otra serie.
+        if (!tmdbId) {
+          var tituloTmdbBuscar = String(detalle.titulo || detalle.title || detalle.nombre || '').replace(/\(\d{4}\)/g, '').replace(/\s+/g, ' ').trim();
+          if (tituloTmdbBuscar) {
+            try {
+              var searchTvUrl = 'https://api.themoviedb.org/3/search/tv?api_key=' +
+                encodeURIComponent(tmdbKey) + '&language=es-MX&query=' + encodeURIComponent(tituloTmdbBuscar);
+              var searchTvRes = await fetch(searchTvUrl, { headers: { Accept: 'application/json' } });
+              if (searchTvRes.ok) {
+                var searchTvData = await searchTvRes.json();
+                var searchTvResults = (searchTvData && searchTvData.results) || [];
+                function normTituloTmdb(v) {
+                  return String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+                }
+                var tituloNormTmdb = normTituloTmdb(tituloTmdbBuscar);
+                var yearTmdbBuscar = String(detalle.year || '').match(/(19|20)\d{2}/);
+                yearTmdbBuscar = yearTmdbBuscar ? yearTmdbBuscar[0] : null;
+                for (var st = 0; st < searchTvResults.length; st++) {
+                  var tvCandidate = searchTvResults[st];
+                  if (!tvCandidate || !tvCandidate.id) continue;
+                  var namesCandidate = [tvCandidate.name, tvCandidate.original_name];
+                  var nameOk = namesCandidate.some(function (n) { return normTituloTmdb(n) === tituloNormTmdb; });
+                  var yearCandidate = String(tvCandidate.first_air_date || '').slice(0, 4);
+                  var yearOk = !yearTmdbBuscar || !yearCandidate || yearCandidate === yearTmdbBuscar;
+                  if (nameOk && yearOk) { tmdbId = tvCandidate.id; break; }
+                }
+              }
+            } catch (_) {}
           }
         }
         if (tmdbId) {
@@ -13609,7 +13695,10 @@ async function scrapearAnimeAv1(pageUrl, opts) {
       formato: formato,
       link: ANIMEAV1_BASE + '/media/' + slug + '/' + epNum,
       slug: slug,
-      titulo: titulo + ' — Episodio ' + epNum,
+      titulo: (epMeta.title || epMeta.name || epMeta.titleEnglish || epMeta.title_english || epMeta.englishTitle)
+        ? String(epMeta.title || epMeta.name || epMeta.titleEnglish || epMeta.title_english || epMeta.englishTitle).trim()
+        : (titulo + ' — Episodio ' + epNum),
+      overview: epMeta.overview || epMeta.synopsis || epMeta.description || epMeta.summary || null,
       titulo_serie: titulo,
       titulo_original: (typeof tituloOriginalAv1 !== 'undefined' && tituloOriginalAv1) ? tituloOriginalAv1 : null,
       temporada: seasonNum || epMeta.season || temporadaBase || 1,
