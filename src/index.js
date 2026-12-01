@@ -12276,6 +12276,32 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         // Exigir coincidencia normalizada del nombre para evitar episodios de otra serie.
         if (!tmdbId) {
           var tituloTmdbBuscar = String(detalle.titulo || detalle.title || detalle.nombre || '').replace(/\(\d{4}\)/g, '').replace(/\s+/g, ' ').trim();
+          // Quitar "2nd Season" / Temporada N del query (estilo Kinox) para encontrar la serie base
+          try {
+            if (typeof cleanAnimeTitle === 'function') {
+              var tClean = cleanAnimeTitle(tituloTmdbBuscar);
+              if (tClean && tClean.length >= 2) tituloTmdbBuscar = tClean;
+            } else {
+              tituloTmdbBuscar = tituloTmdbBuscar
+                .replace(/\s*(2nd|3rd|4th|5th)\s*season.*$/i, '')
+                .replace(/\s*season\s*\d+.*$/i, '')
+                .replace(/\s*temporada\s*\d+.*$/i, '')
+                .replace(/\s+\b(II|III|IV)\b\s*$/i, '')
+                .trim();
+            }
+          } catch (eClean) {}
+          // También probar slug legible: black-clover-2nd-season → black clover
+          if (detalle.slug) {
+            try {
+              var slugAsTitle = String(detalle.slug).replace(/-/g, ' ')
+                .replace(/\s*(2nd|3rd|4th)\s*season.*$/i, '')
+                .replace(/\s*season\s*\d+.*$/i, '')
+                .trim();
+              if (slugAsTitle && slugAsTitle.length > tituloTmdbBuscar.length) {
+                /* keep shorter cleaned title */
+              }
+            } catch (eSl) {}
+          }
           if (tituloTmdbBuscar) {
             try {
               var searchTvUrl = 'https://api.themoviedb.org/3/search/tv?api_key=' +
@@ -12295,9 +12321,33 @@ async function attachTmdbEpisodeBackImgs(detalle) {
                   if (!tvCandidate || !tvCandidate.id) continue;
                   var namesCandidate = [tvCandidate.name, tvCandidate.original_name];
                   var nameOk = namesCandidate.some(function (n) { return normTituloTmdb(n) === tituloNormTmdb; });
+                  // Match parcial: "black clover 2nd season" → "black clover"
+                  if (!nameOk) {
+                    nameOk = namesCandidate.some(function (n) {
+                      var nn = normTituloTmdb(n);
+                      return nn && tituloNormTmdb && (nn.indexOf(tituloNormTmdb) === 0 || tituloNormTmdb.indexOf(nn) === 0);
+                    });
+                  }
                   var yearCandidate = String(tvCandidate.first_air_date || '').slice(0, 4);
                   var yearOk = !yearTmdbBuscar || !yearCandidate || yearCandidate === yearTmdbBuscar;
                   if (nameOk && yearOk) { tmdbId = tvCandidate.id; break; }
+                }
+                // Si no hubo match exacto/parcial+año, tomar el primer resultado con tokens en común
+                if (!tmdbId && searchTvResults.length) {
+                  var tokensQ = tituloNormTmdb.split(' ').filter(function (w) { return w.length > 2; });
+                  for (var st2 = 0; st2 < searchTvResults.length; st2++) {
+                    var c2 = searchTvResults[st2];
+                    if (!c2 || !c2.id) continue;
+                    var n2 = normTituloTmdb(c2.name || c2.original_name || '');
+                    var hit = 0;
+                    for (var tq = 0; tq < tokensQ.length; tq++) {
+                      if (n2.indexOf(tokensQ[tq]) !== -1) hit++;
+                    }
+                    if (tokensQ.length && hit >= Math.min(2, tokensQ.length)) {
+                      tmdbId = c2.id;
+                      break;
+                    }
+                  }
                 }
               }
             } catch (_) {}
@@ -12321,22 +12371,68 @@ async function attachTmdbEpisodeBackImgs(detalle) {
                 '?api_key=' +
                 encodeURIComponent(tmdbKey) +
                 '&language=es-MX';
-              return fetch(su, { headers: { Accept: 'application/json' } })
-                .then(function (r) {
-                  return r.ok ? r.json() : null;
-                })
-                .then(function (sj) {
-                  if (!sj || !Array.isArray(sj.episodes)) return;
-                  for (var ei = 0; ei < sj.episodes.length; ei++) {
-                    var te = sj.episodes[ei];
-                    if (!te) continue;
-                    var en = Number(te.episode_number) || 0;
-                    var still = te.still_path
-                      ? 'https://image.tmdb.org/t/p/w300' + te.still_path
-                      : null;
-                    putEp(sn, en, te.name, te.overview, still, true);
+              // es-MX primero (overview/títulos ES); en-US como respaldo de título real
+              // cuando TMDB ES solo trae "Episodio N".
+              var suEs = su;
+              var suEn =
+                'https://api.themoviedb.org/3/tv/' +
+                encodeURIComponent(tmdbId) +
+                '/season/' +
+                encodeURIComponent(sn) +
+                '?api_key=' +
+                encodeURIComponent(tmdbKey) +
+                '&language=en-US';
+              return Promise.all([
+                fetch(suEs, { headers: { Accept: 'application/json' } })
+                  .then(function (r) { return r.ok ? r.json() : null; })
+                  .catch(function () { return null; }),
+                fetch(suEn, { headers: { Accept: 'application/json' } })
+                  .then(function (r) { return r.ok ? r.json() : null; })
+                  .catch(function () { return null; })
+              ]).then(function (pair) {
+                var sj = pair[0];
+                var sjEn = pair[1];
+                var byNumEn = Object.create(null);
+                if (sjEn && Array.isArray(sjEn.episodes)) {
+                  for (var eei = 0; eei < sjEn.episodes.length; eei++) {
+                    var tee = sjEn.episodes[eei];
+                    if (!tee) continue;
+                    byNumEn[Number(tee.episode_number) || 0] = tee;
                   }
-                })
+                }
+                if (!sj || !Array.isArray(sj.episodes)) {
+                  // Solo EN disponible
+                  if (sjEn && Array.isArray(sjEn.episodes)) {
+                    for (var ei2 = 0; ei2 < sjEn.episodes.length; ei2++) {
+                      var te2 = sjEn.episodes[ei2];
+                      if (!te2) continue;
+                      var en2 = Number(te2.episode_number) || 0;
+                      var still2 = te2.still_path
+                        ? 'https://image.tmdb.org/t/p/w300' + te2.still_path
+                        : null;
+                      putEp(sn, en2, te2.name, te2.overview, still2, true);
+                    }
+                  }
+                  return;
+                }
+                for (var ei = 0; ei < sj.episodes.length; ei++) {
+                  var te = sj.episodes[ei];
+                  if (!te) continue;
+                  var en = Number(te.episode_number) || 0;
+                  var still = te.still_path
+                    ? 'https://image.tmdb.org/t/p/w300' + te.still_path
+                    : null;
+                  var nameEs = te.name || null;
+                  var nameEn = (byNumEn[en] && byNumEn[en].name) || null;
+                  // Preferir título ES real; si es genérico usar EN
+                  var nameFinal = nameEs;
+                  if (!nameFinal || esTituloEpisodioGenerico(nameFinal, sn, en)) {
+                    if (nameEn && !esTituloEpisodioGenerico(nameEn, sn, en)) nameFinal = nameEn;
+                  }
+                  var ovFinal = te.overview || (byNumEn[en] && byNumEn[en].overview) || null;
+                  putEp(sn, en, nameFinal, ovFinal, still, true);
+                }
+              })
                 .catch(function () {});
             })
           );
@@ -12368,16 +12464,20 @@ async function attachTmdbEpisodeBackImgs(detalle) {
         if (!info) continue;
 
         var curTit = ep.titulo || ep.name || ep.nombre || ep.title || '';
-        var needsTitle = corregirMetaEpisodios
-          ? esTituloEpisodioGenerico(curTit, sn, en)
-          : (!curTit || /^episodio\s*\d+$/i.test(String(curTit).trim()) || /^episode\s*\d+$/i.test(String(curTit).trim()) || /^\d+$/.test(String(curTit).trim()));
+        // Falta título real: vacío o genérico ("Episodio 1", "T1 E1", …)
+        var needsTitle =
+          !curTit ||
+          esTituloEpisodioGenerico(curTit, sn, en) ||
+          /^episodio\s*\d+$/i.test(String(curTit).trim()) ||
+          /^episode\s*\d+$/i.test(String(curTit).trim()) ||
+          /^\d+$/.test(String(curTit).trim());
         if (needsTitle && info.title && !esTituloEpisodioGenerico(info.title, sn, en)) {
           ep.titulo = info.title;
           ep.nombre = info.title;
           ep.title = info.title;
           ep.name = info.title;
-        } else if (corregirMetaEpisodios && needsTitle) {
-          // No devolver "T1 · E1", "Episodio 1", etc. como si fueran títulos reales.
+        } else if (needsTitle) {
+          // Sin título real de meta: no inventar "Episodio N" (Kinox/MovieZone lo ocultan).
           delete ep.titulo;
           delete ep.nombre;
           delete ep.title;
