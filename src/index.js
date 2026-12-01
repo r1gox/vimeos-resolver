@@ -9545,19 +9545,19 @@ function mapHackstoreEmbed(e) {
   return {
     url: e.url,
     provider: provider,
-   // servidor: provider,
-    //server: provider,
+    servidor: provider,
+    server: provider,
     name: displayName,
     idioma: idioma,
     lang: idioma,
     language: language,
-    //lang_code: lang_code,
+    lang_code: lang_code,
     calidad: calidad,
     quality: calidad,
-    //host: e.host || null,
-    //subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
+    host: e.host || null,
+    subtitle: !!e.subtitle || /sub/i.test(String(idioma)),
     tipo: "reproductor",
-    //fuente: "hackstore"
+    fuente: "hackstore"
   };
 }
 function mapHackstoreDownload(d) {
@@ -11801,15 +11801,20 @@ async function attachTmdbEpisodeBackImgs(detalle) {
     // ese era el motivo por el que se abandonaba el enriquecimiento antes de usar la API key.
     var tmdbIdDirecto = detalle.tmdb_id || (detalle.tmdb && detalle.tmdb.id) || null;
     if (imdb && !/^tt\d+$/i.test(imdb)) imdb = null;
-    if (corregirMetaEpisodios && !imdb && !tmdbIdDirecto) {
-      // Algunas fuentes (incluida Hackstore) entregan temporadas pero no imdb_id.
-      // Resolver por título/año para poder completar nombres, overview y stills.
+    // Series y animes: si no hay imdb/tmdb, resolver por título (AnimeAV1 a menudo no trae imdb_id)
+    if (!imdb && !tmdbIdDirecto) {
       try {
         var tituloSerieMeta = detalle.titulo || detalle.title || detalle.nombre ||
+          (detalle.titulo_original ? String(detalle.titulo_original) : '') ||
           (detalle.slug ? String(detalle.slug).replace(/-\d{4}$/, '').replace(/-/g, ' ') : '');
+        // Preferir aka en inglés si viene en el detalle (mejor match Cinemeta/TVMaze)
+        if (detalle.aka && typeof detalle.aka === 'object') {
+          var akaEn = detalle.aka['en-us'] || detalle.aka.en || detalle.aka['en-US'];
+          if (akaEn) tituloSerieMeta = akaEn;
+        }
         var imdbResuelto = await resolverImdbIdPorTitulo(
           tituloSerieMeta,
-          detalle.tipo || 'serie',
+          detalle.tipo || (esAnimeMeta ? 'anime' : 'serie'),
           detalle.year || null
         );
         if (imdbResuelto && /^tt\d+$/i.test(String(imdbResuelto))) {
