@@ -2786,16 +2786,22 @@ function pickMasterUrl(urls) {
   function score(u) {
     var s = 0;
     var su = String(u || '');
-    // Preferir m3u8 firmado del CDN (acek-cdn, etc.) como el que muestra el extractor Python
     if (/\.m3u8(\?|$)/i.test(su)) s += 100;
-    if (/master\.m3u8/i.test(su)) s += 40;
-    if (/[?&]t=/.test(su) || /[?&]s=\d+/.test(su) || /[?&]e=\d+/.test(su)) s += 50; // firmado
-    if (/acek-cdn|freshflower|cdn\.|hls2\//i.test(su)) s += 30;
-    if (/urlset/i.test(su)) s += 10; // los firmados buenos suelen traer urlset
-    // Penalizar master.txt y hosts intermedios del player
+    if (/master\.m3u8/i.test(su)) s += 30;
+
+    // Preferir el stream del propio player (morencius/streamwish host):
+    // re-firma según la IP del que pide → reproduce fuera del Worker.
+    // Los acek-cdn con t=/s=/e= quedan ligados a la IP de Cloudflare y fallan en el cliente.
+    if (/morencius\.com\/stream\//i.test(su)) s += 80;
+    if (/\/stream\/[A-Za-z0-9_-]+\//i.test(su) && !/acek-cdn/i.test(su)) s += 60;
+    if (/freshflowerdelivery|premilkyway/i.test(su)) s += 25;
+
+    // acek-cdn firmado: útil solo vía /proxy del Worker
+    if (/acek-cdn|hls2\//i.test(su)) s += 15;
+    if (/[?&]t=/.test(su) && /acek-cdn/i.test(su)) s -= 10;
+
     if (/master\.txt|\.txt(\?|$)/i.test(su)) s -= 80;
-    if (/morencius\.com\/stream|vidhide|streamwish|hglink/i.test(su) && !/\.m3u8/i.test(su)) s -= 40;
-    if (/premilkyway/i.test(su)) s -= 20;
+    if (/premilkyway/i.test(su) && !/\.m3u8/i.test(su)) s -= 20;
     return s;
   }
 
@@ -2923,6 +2929,13 @@ async function handleProxy(request, targetUrl) {
     referers.push('https://vimeos.zip/');
   } else {
     if (refParam) referers.push(refParam);
+    // CDN tipo acek / hls2: suelen exigir Referer del player (vidhide/morencius/streamwish)
+    if (/acek-cdn|freshflower|urlset|hls2\./i.test(host + targetUrl)) {
+      referers.push('https://morencius.com/');
+      referers.push('https://vidhidepro.com/');
+      referers.push('https://streamwish.to/');
+      referers.push('https://hglink.to/');
+    }
     if (host) referers.push('https://' + host + '/');
   }
 
@@ -4284,11 +4297,23 @@ function attachStreamUrl(origin, rep) {
   // Ya es HLS directo (m3u8 resuelto, p.ej. desde embed69)
   if (/\.m3u8(\?|$)/i.test(u) || /master\.txt(\?|$)/i.test(u)) {
     rep.tipo = rep.tipo || 'hls';
-    // No duplicar url en hls / stream_url / hls_resolve / link
     delete rep.hls;
-    delete rep.stream_url;
     delete rep.hls_resolve;
     delete rep.link;
+    // Proxy con Referer del embed de origen: los m3u8 firmados (acek-cdn)
+    // suelen estar ligados a IP; el proxy del Worker los puede servir.
+    // Si la URL es del player (morencius.com/stream/...) el cliente puede usar `url` directo.
+    var ref = rep.source_embed || rep.resolved_embed || '';
+    var needsProxy = /acek-cdn|urlset|hls2\//i.test(u) || /[?&]t=/.test(u);
+    if (needsProxy && origin) {
+      rep.stream_url =
+        origin +
+        '/proxy?url=' +
+        encodeURIComponent(u) +
+        (ref ? '&ref=' + encodeURIComponent(ref) : '');
+    } else {
+      delete rep.stream_url;
+    }
     return rep;
   }
   var prov = null;
@@ -4367,8 +4392,7 @@ function attachStreamUrlList(origin, list) {
         delete rep.stream_url;
         delete rep.hls_resolve;
       } else if (/\.m3u8(\?|$)/i.test(u) || /master\.txt(\?|$)/i.test(u)) {
-        // HLS ya resuelto: no duplicar campos
-        delete rep.stream_url;
+        // HLS ya resuelto: attachStreamUrl decide si hace falta proxy
         delete rep.hls_resolve;
         delete rep.hls;
         delete rep.link;
