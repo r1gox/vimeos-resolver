@@ -2782,20 +2782,33 @@ function findStreamUrlsInDecoded(decoded) {
 
 function pickMasterUrl(urls) {
   if (!urls || !urls.length) return null;
-  // Preferir master SIN urlset/comas (el CDN a veces 403 en proxy con ",n,h,")
-  for (var i = 0; i < urls.length; i++) {
-    var u = urls[i];
-    if ((u.indexOf('master.m3u8') !== -1 || u.indexOf('.m3u8') !== -1) && u.indexOf('urlset') === -1 && u.indexOf(',') === -1) {
-      return u;
+
+  function score(u) {
+    var s = 0;
+    var su = String(u || '');
+    // Preferir m3u8 firmado del CDN (acek-cdn, etc.) como el que muestra el extractor Python
+    if (/\.m3u8(\?|$)/i.test(su)) s += 100;
+    if (/master\.m3u8/i.test(su)) s += 40;
+    if (/[?&]t=/.test(su) || /[?&]s=\d+/.test(su) || /[?&]e=\d+/.test(su)) s += 50; // firmado
+    if (/acek-cdn|freshflower|cdn\.|hls2\//i.test(su)) s += 30;
+    if (/urlset/i.test(su)) s += 10; // los firmados buenos suelen traer urlset
+    // Penalizar master.txt y hosts intermedios del player
+    if (/master\.txt|\.txt(\?|$)/i.test(su)) s -= 80;
+    if (/morencius\.com\/stream|vidhide|streamwish|hglink/i.test(su) && !/\.m3u8/i.test(su)) s -= 40;
+    if (/premilkyway/i.test(su)) s -= 20;
+    return s;
+  }
+
+  var best = urls[0];
+  var bestScore = score(best);
+  for (var i = 1; i < urls.length; i++) {
+    var sc = score(urls[i]);
+    if (sc > bestScore) {
+      best = urls[i];
+      bestScore = sc;
     }
   }
-  for (var i2 = 0; i2 < urls.length; i2++) {
-    if (urls[i2].indexOf('master.m3u8') !== -1 || urls[i2].indexOf('.m3u8') !== -1) return urls[i2];
-  }
-  for (var j = 0; j < urls.length; j++) {
-    if (urls[j].indexOf('master.txt') !== -1 || /\.txt(\?|$)/.test(urls[j])) return urls[j];
-  }
-  return urls[0];
+  return best;
 }
 
 function parseHlsVariants(playlist, masterUrl) {
@@ -3522,13 +3535,15 @@ async function resolveStreamwishEmbed(embedUrl, origin) {
     type: 'hls',
     quality: quality,
     resolution: resolution,
-    url: finalUrl,
+    // Preferir siempre el master.m3u8 firmado del CDN (como el extractor Python)
+    url: master,
     master: master,
+    play_url: finalUrl,
     all_sources: urls,
     variants: variants
   };
   if (origin) {
-    out.proxy_url = origin + '/proxy?url=' + encodeURIComponent(finalUrl);
+    out.proxy_url = origin + '/proxy?url=' + encodeURIComponent(master);
     out.proxy_master = origin + '/proxy?url=' + encodeURIComponent(master);
   }
   cacheSet(cacheKey, out);
