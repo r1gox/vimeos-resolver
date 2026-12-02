@@ -741,6 +741,7 @@ async function handleRequest(request, env) {
     (parts[0] === 'yourupload' && parts[1] === 'streamurl') ||
     (parts[0] === 'mp4upload' && parts[1] === 'streamurl') ||
     (parts[0] === 'ryderjet' && parts[1] === 'streamurl') ||
+    (parts[0] === 'uqload' && parts[1] === 'streamurl') ||
     parts[0] === 'streamurl'
   ) {
     var swUrl = url.searchParams.get('url') || '';
@@ -757,6 +758,7 @@ async function handleRequest(request, env) {
           yourupload: origin + '/yourupload/streamurl?url=https://www.yourupload.com/embed/XXXX',
           mp4upload: origin + '/mp4upload/streamurl?url=https://www.mp4upload.com/embed-XXXX.html',
           ryderjet: origin + '/ryderjet/streamurl?url=https://ryderjet.com/embed/XXXX',
+          uqload: origin + '/uqload/streamurl?url=https://embed69.org/uqlink.php?id=XXXX',
           auto: origin + '/streamurl?url={embed}'
         }
       }, 400);
@@ -771,6 +773,7 @@ async function handleRequest(request, env) {
     else if (parts[0] === 'yourupload') forceProv = 'yourupload';
     else if (parts[0] === 'mp4upload') forceProv = 'mp4upload';
     else if (parts[0] === 'ryderjet') forceProv = 'ryderjet';
+    else if (parts[0] === 'uqload') forceProv = 'uqload';
     try {
       var rich = await buildProviderRichResponse(swUrl, origin, forceProv);
       return json(rich);
@@ -3827,6 +3830,167 @@ async function resolveRyderjetEmbed(embedUrl, origin) {
   return out;
 }
 
+/**
+ * Resuelve uqload / uqlink.php → m3u8 real + poster + duración
+ * (misma lógica que el extractor Python: sin Referer en el embed final + unpack packer)
+ */
+async function resolveUqloadEmbed(embedUrl, origin) {
+  var result = {
+    success: false,
+    provider: 'uqload',
+    source: embedUrl,
+    resolved_embed: null,
+    type: 'hls',
+    url: null,
+    master: null,
+    all_sources: [],
+    poster: null,
+    duration: null,
+    blocked: false
+  };
+
+  try {
+    var headersConRef = Object.assign({}, HEADERS, {
+      'Referer': 'https://embed69.org/',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'es-MX,es;q=0.9,en;q=0.8'
+    });
+    var headersSinRef = Object.assign({}, HEADERS, {
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'es-MX,es;q=0.9,en;q=0.8'
+    });
+    // Importante: no mandar Referer al embed final de uqload
+    try { delete headersSinRef['Referer']; } catch (eDel) {}
+
+    // 1) Primer salto (uqlink.php o ya uqload)
+    var r1 = await fetch(embedUrl, { headers: headersConRef, redirect: 'follow' });
+    if (!r1.ok) throw new Error('HTTP ' + r1.status + ' en primer salto');
+    var urlUqload = r1.url;
+    var html1 = await r1.text();
+
+    if (!/uqload\./i.test(urlUqload)) {
+      var extraida = extraerDestinoUqload(html1, r1.url);
+      if (extraida) urlUqload = extraida;
+    }
+    result.resolved_embed = urlUqload;
+
+    // 2) Embed real de Uqload SIN Referer
+    var r2 = await fetch(urlUqload, { headers: headersSinRef, redirect: 'follow' });
+    if (!r2.ok) throw new Error('HTTP ' + r2.status + ' en embed uqload');
+    var html = await r2.text();
+    result.resolved_embed = r2.url;
+
+    if (/Video embed restricted for this domain/i.test(html)) {
+      result.blocked = true;
+      throw new Error('Uqload bloqueado por Referer/dominio');
+    }
+
+    // 3) Desempaquetar packer si existe
+    var candidato = html;
+    try {
+      var desemp = unpackPacker(html);
+      if (desemp && desemp.length > 50) candidato = desemp;
+    } catch (ePack) { /* sin packer → HTML crudo */ }
+    candidato = candidato.replace(/\\\//g, '/');
+
+    // 4) Extraer streams
+    var streams = extraerStreamsUqload(candidato, r2.url);
+    if (streams.master) {
+      result.master = streams.master;
+      result.url = streams.master;
+    }
+    if (streams.all && streams.all.length) {
+      result.all_sources = streams.all;
+      if (!result.url) result.url = streams.all[0];
+    }
+
+    // Poster
+    var mImg = candidato.match(/image\s*:\s*["']([^"']+)["']/i);
+    if (mImg) {
+      try { result.poster = new URL(mImg[1], r2.url).href; }
+      catch (e) { result.poster = mImg[1]; }
+    }
+
+    // Duración
+    var mDur = candidato.match(/duration\s*:\s*["']?(\d+(?:\.\d+)?)["']?/i);
+    if (mDur) result.duration = parseFloat(mDur[1]);
+
+    if (!result.url) throw new Error('No se encontraron streams m3u8/mp4 en uqload');
+
+    result.success = true;
+    if (origin && result.url) {
+      result.proxy_url = origin + '/proxy?url=' + encodeURIComponent(result.url);
+    }
+  } catch (err) {
+    result.error = err.message || String(err);
+  }
+  return result;
+}
+
+function extraerDestinoUqload(texto, baseUrl) {
+  var limpio = String(texto || '').replace(/\\\//g, '/');
+  var patrones = [
+    /https?:\/\/[^\s"'<>\\]*uqload\.[a-z]+\/embed-[^\s"'<>\\]+/i,
+    /https?:\/\/[^\s"'<>\\]*uqload\.[a-z]+\/[^\s"'<>\\]+/i,
+    /(?:window\.location(?:\.href)?|location\.href|location\.replace|location\.assign)\s*=\s*["']([^"']+)["']/i,
+    /href=["'](https?:\/\/[^"']+)["']/i
+  ];
+  for (var i = 0; i < patrones.length; i++) {
+    var m = limpio.match(patrones[i]);
+    if (m) {
+      var candidato = m[1] || m[0];
+      try { return new URL(candidato.trim(), baseUrl).href; }
+      catch (e) { return candidato.trim(); }
+    }
+  }
+  return '';
+}
+
+function extraerStreamsUqload(textoJs, baseUrl) {
+  var limpio = String(textoJs || '').replace(/\\\//g, '/');
+  var all = [];
+
+  // links = { hls4: "...", hls3: "...", ... }
+  var mLinks = limpio.match(/links\s*=\s*(\{[\s\S]*?\})\s*[;,]/);
+  if (mLinks) {
+    var bloque = mLinks[1];
+    ['hls4', 'hls3', 'hls2', 'hls1'].forEach(function (clave) {
+      var re = new RegExp('["\']?' + clave + '["\']?\\s*:\\s*["\']([^"\']+)["\']', 'i');
+      var mv = bloque.match(re);
+      if (mv) {
+        try {
+          var abs = new URL(mv[1], baseUrl).href;
+          if (all.indexOf(abs) === -1) all.push(abs);
+        } catch (e) {}
+      }
+    });
+  }
+
+  // Cualquier .m3u8
+  var reM3u8 = /https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/gi;
+  var m;
+  while ((m = reM3u8.exec(limpio)) !== null) {
+    if (all.indexOf(m[0]) === -1) all.push(m[0]);
+  }
+  // Cualquier .mp4
+  var reMp4 = /https?:\/\/[^\s"'<>\\]+\.mp4[^\s"'<>\\]*/gi;
+  while ((m = reMp4.exec(limpio)) !== null) {
+    if (all.indexOf(m[0]) === -1) all.push(m[0]);
+  }
+
+  // Preferir master.m3u8 limpio
+  var master = null;
+  for (var i = 0; i < all.length; i++) {
+    if (/master\.m3u8/i.test(all[i]) && all[i].indexOf('urlset') === -1) {
+      master = all[i];
+      break;
+    }
+  }
+  if (!master && all.length) master = all[0];
+
+  return { master: master, all: all };
+}
+
 function detectarProviderEmbed(u) {
   u = String(u || '').toLowerCase();
   if (u.indexOf('vimeos') !== -1) return 'vimeos';
@@ -3865,6 +4029,8 @@ function detectarProviderEmbedFull(u) {
   if (u.indexOf('yourupload.com') !== -1) return 'yourupload';
   if (u.indexOf('mp4upload.com') !== -1) return 'mp4upload';
   if (u.indexOf('ryderjet.com') !== -1) return 'ryderjet';
+  // Uqload / uqlink (embed69)
+  if (u.indexOf('uqload') !== -1 || u.indexOf('uqlink.php') !== -1) return 'uqload';
   return '';
 }
 
@@ -3877,6 +4043,7 @@ function detectarProviderPorServidor(servidor) {
       s.indexOf('callistanise') !== -1 || s.indexOf('lulu') !== -1) return 'vidhide';
   if (s.indexOf('voe') !== -1) return 'voe';
   if (s.indexOf('goodstream') !== -1) return 'goodstream';
+  if (s.indexOf('uqload') !== -1) return 'uqload';
   return '';
 }
 
@@ -3901,6 +4068,7 @@ async function resolveByProvider(embedUrl, provider, origin) {
   else if (provider === 'yourupload') resolved = await resolveYourUploadEmbed(embedUrl, origin);
   else if (provider === 'mp4upload') resolved = await resolveMp4UploadEmbed(embedUrl, origin);
   else if (provider === 'ryderjet') resolved = await resolveRyderjetEmbed(embedUrl, origin);
+  else if (provider === 'uqload') resolved = await resolveUqloadEmbed(embedUrl, origin);
   else throw new Error('Provider no soportado: ' + (provider || 'desconocido'));
   if (resolved && (resolved.url || resolved.master)) {
     try { cacheSet(cacheKey, resolved); } catch (eC) {}
@@ -4150,6 +4318,9 @@ function attachStreamUrl(origin, rep) {
     rep.provider = 'ryderjet';
     rep.stream_url = origin + '/ryderjet/streamurl?url=' + encodeURIComponent(u);
     rep.hls_resolve = rep.stream_url;
+  } else if (prov === 'uqload') {
+    rep.provider = 'uqload';
+    rep.stream_url = origin + '/uqload/streamurl?url=' + encodeURIComponent(u);
     rep.hls_resolve = rep.stream_url;
   }
   // Fallback genérico (rápido, resolución bajo demanda)
