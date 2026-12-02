@@ -4281,12 +4281,14 @@ function attachStreamUrl(origin, rep) {
     delete rep.hls_resolve;
     return rep;
   }
-  // Ya es HLS directo → proxy
+  // Ya es HLS directo (m3u8 resuelto, p.ej. desde embed69)
   if (/\.m3u8(\?|$)/i.test(u) || /master\.txt(\?|$)/i.test(u)) {
-    rep.hls = u;
     rep.tipo = rep.tipo || 'hls';
-    rep.stream_url = origin + '/proxy?url=' + encodeURIComponent(u);
-    rep.hls_resolve = rep.stream_url;
+    // No duplicar url en hls / stream_url / hls_resolve / link
+    delete rep.hls;
+    delete rep.stream_url;
+    delete rep.hls_resolve;
+    delete rep.link;
     return rep;
   }
   var prov = null;
@@ -4365,14 +4367,18 @@ function attachStreamUrlList(origin, list) {
         delete rep.stream_url;
         delete rep.hls_resolve;
       } else if (/\.m3u8(\?|$)/i.test(u) || /master\.txt(\?|$)/i.test(u)) {
-        rep.stream_url = origin + '/proxy?url=' + encodeURIComponent(u);
-        rep.hls_resolve = rep.stream_url;
+        // HLS ya resuelto: no duplicar campos
+        delete rep.stream_url;
+        delete rep.hls_resolve;
+        delete rep.hls;
+        delete rep.link;
       } else {
         rep.stream_url = origin + '/streamurl?url=' + encodeURIComponent(u);
         rep.hls_resolve = rep.stream_url;
       }
     }
-    if (!rep.link) rep.link = rep.url;
+    // No forzar link si ya es m3u8 directo
+    if (!rep.link && !/\.m3u8(\?|$)/i.test(String(rep.url || ''))) rep.link = rep.url;
     if (!rep.server && rep.servidor) rep.server = String(rep.servidor).toLowerCase();
     if (!rep.name && (rep.servidor || rep.server)) {
       var nm = String(rep.servidor || rep.server);
