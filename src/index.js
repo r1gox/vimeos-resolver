@@ -11367,27 +11367,22 @@ async function scrapearLamovie(pageUrl, opts) {
 // ======================================================
 
 /** Embed69: PoW + AES-CBC → URLs reales (streamwish/voe/vidhide) */
+
+
 async function resolveEmbed69ToPlayers(embedUrl) {
   var out = [];
   try {
     var res = await fetch(embedUrl, {
       headers: Object.assign({}, HEADERS, {
         'Referer': 'https://pelisplushd.bz/',
-        'Accept': 'text/html,application/xhtml+xml'
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'es-MX,es;q=0.9,en;q=0.8'
       })
     });
     if (!res.ok) return out;
     var html = await res.text();
-    var chM = html.match(/POW_CHALLENGE\s*=\s*['"]([^'"]+)['"]/);
-    var dM = html.match(/POW_DIFFICULTY\s*=\s*(\d+)/);
-    var sM = html.match(/POW_SALT\s*=\s*['"]([^'"]+)['"]/);
-    if (!chM || !dM || !sM) return out;
-    var challenge = chM[1];
-    var difficulty = parseInt(dM[1], 10) || 3;
-    var salt = sM[1];
-    var prefix = '';
-    for (var pi = 0; pi < difficulty; pi++) prefix += '0';
 
+    // Helpers comunes
     function toHex(buf) {
       var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
       var h = '';
@@ -11401,35 +11396,80 @@ async function resolveEmbed69ToPlayers(embedUrl) {
     async function sha256Hex(str) {
       return toHex(await sha256Bytes(str));
     }
-
-    var nonce = 0;
-    var maxNonce = 2000000;
-    while (nonce < maxNonce) {
-      var hx = await sha256Hex(challenge + String(nonce));
-      if (hx.indexOf(prefix) === 0) break;
-      nonce++;
-    }
-    if (nonce >= maxNonce) return out;
-    var aesKey = await sha256Bytes(challenge + String(nonce) + salt);
-
     async function decryptAES(b64, keyBytes) {
       try {
         var raw = Uint8Array.from(atob(b64), function (c) { return c.charCodeAt(0); });
         if (raw.length < 17) return null;
         var iv = raw.slice(0, 16);
         var ciphertext = raw.slice(16);
-        var key = await crypto.subtle.importKey('raw', keyBytes.slice(0, 32), { name: 'AES-CBC' }, false, ['decrypt']);
-        var decrypted = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: iv }, key, ciphertext);
-        return new TextDecoder().decode(decrypted);
+        var key = await crypto.subtle.importKey(
+          'raw',
+          keyBytes.slice(0, 32),
+          { name: 'AES-CBC' },
+          false,
+          ['decrypt']
+        );
+        var decrypted = await crypto.subtle.decrypt(
+          { name: 'AES-CBC', iv: iv },
+          key,
+          ciphertext
+        );
+        var texto = new TextDecoder().decode(decrypted);
+        // Limpieza igual que el script Python
+        return texto.replace(/`/g, '').trim();
       } catch (e) {
         return null;
       }
     }
 
-    // dataLink JSON
+    var aesKey = null;
+
+    // ============================================================
+    // MÉTODO NUEVO (prioridad) — LINK_CHALLENGE + LINK_SALT
+    // Igual que tu extractor_unificado.py
+    // ============================================================
+    var linkChal = html.match(/const\s+LINK_CHALLENGE\s*=\s*['"]([^'"]+)['"]/);
+    var linkSalt = html.match(/const\s+LINK_SALT\s*=\s*['"]([^'"]+)['"]/);
+
+    if (linkChal && linkSalt) {
+      aesKey = await sha256Bytes(linkChal[1] + linkSalt[1]);
+    }
+
+    // ============================================================
+    // MÉTODO ANTIGUO (fallback) — POW_CHALLENGE + nonce + POW_SALT
+    // ============================================================
+    if (!aesKey) {
+      var chM = html.match(/POW_CHALLENGE\s*=\s*['"]([^'"]+)['"]/);
+      var dM = html.match(/POW_DIFFICULTY\s*=\s*(\d+)/);
+      var sM = html.match(/POW_SALT\s*=\s*['"]([^'"]+)['"]/);
+      if (!chM || !dM || !sM) return out;
+
+      var challenge = chM[1];
+      var difficulty = parseInt(dM[1], 10) || 3;
+      var salt = sM[1];
+      var prefix = '';
+      for (var pi = 0; pi < difficulty; pi++) prefix += '0';
+
+      var nonce = 0;
+      var maxNonce = 2000000;
+      while (nonce < maxNonce) {
+        var hx = await sha256Hex(challenge + String(nonce));
+        if (hx.indexOf(prefix) === 0) break;
+        nonce++;
+      }
+      if (nonce >= maxNonce) return out;
+      aesKey = await sha256Bytes(challenge + String(nonce) + salt);
+    }
+
+    if (!aesKey) return out;
+
+    // ============================================================
+    // Extraer y descifrar dataLink
+    // ============================================================
     var dataM = html.match(/let\s+dataLink\s*=\s*(\[[\s\S]*?\]);/);
     if (!dataM) dataM = html.match(/dataLink\s*=\s*(\[[\s\S]*?\]);/);
     if (!dataM) return out;
+
     var dataLink;
     try {
       dataLink = JSON.parse(dataM[1]);
@@ -11441,26 +11481,35 @@ async function resolveEmbed69ToPlayers(embedUrl) {
     for (var fi = 0; fi < dataLink.length; fi++) {
       var block = dataLink[fi] || {};
       var lang = block.video_language || block.language || 'Desconocido';
+
+      // Normalización de idiomas (igual que el original)
       if (lang === 'LAT' || lang === 'LA') lang = 'Latino';
       if (lang === 'SUB' || lang === 'ESP') lang = 'Subtitulado';
       if (lang === 'CAST' || lang === 'ES') lang = 'Castellano';
       if (lang === 'ENG' || lang === 'EN') lang = 'English';
+
       var embeds = [].concat(block.sortedEmbeds || [], block.downloadEmbeds || []);
       for (var ei = 0; ei < embeds.length; ei++) {
         var emb = embeds[ei];
         if (!emb || emb.type === 'download') continue;
+
         var link = emb.link;
         if (typeof link !== 'string') continue;
+
         var url = link;
+        // Si no empieza por http → está cifrado
         if (link.indexOf('http') !== 0) {
           var dec = await decryptAES(link, aesKey);
           if (!dec) continue;
           url = dec;
         }
+
         if (!url || seen[url]) continue;
         if (!/^https?:\/\//i.test(url)) continue;
+
         seen[url] = true;
-        var serv = emb.servername || extraerServidor(url) || 'Server';
+        var serv = emb.servername || (typeof extraerServidor === 'function' ? extraerServidor(url) : null) || 'Server';
+
         out.push({
           url: url,
           idioma: lang,
@@ -11475,6 +11524,7 @@ async function resolveEmbed69ToPlayers(embedUrl) {
   }
   return out;
 }
+
 
 async function expandEmbed69InReproductores(reproductores) {
   if (!reproductores || !reproductores.length) return reproductores || [];
