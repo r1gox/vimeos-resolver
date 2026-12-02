@@ -38,6 +38,11 @@ var PELISPLUS_BASE = 'https://www.pelisplushd.la';
 var PELISPLUS_BZ_BASE = 'https://pelisplushd.bz';
 var PELISPLUSTV_BASE = 'https://pelisplustv.lat';
 var PELISPLUSTV_PLAYER = 'https://player.pelisplustv.lat';
+// Cuevana (blog) → catálogo/embeds en mubiplex.lat
+var CUEVANA_BASE = 'https://cuevana4prohd.blogspot.com';
+var MUBIPLEX_API = 'https://mubiplex.lat/api.php';
+var MUBIPLEX_EMBED = 'https://mubiplex.lat/embed.php';
+var CUEVANA_TMDB_KEY = 'cc5b94165972aa509a349161d13d4fc9';
 // NO mezclar dominios PelisPlus: .la (fuente 3), .bz (fuente 9) y .to son catálogos distintos.
 var PELISPLUS_TO_BASE = 'https://pelisplushd.la'; // referencia; NO usar como espejo de .bz
 
@@ -843,7 +848,7 @@ async function handleRequest(request, env) {
         bz_search: origin + '/9/search?q=the+office',
         search_3: origin + '/3/search?q=matrix'
       },
-      nota: 'IDs de fuente: 1=lamovie, 2=hackstore, 3=pelisplushd, 4=animeav1, 9=pelisplushd_bz, 10=pelisplustv. Van en la ruta: /{id}/anime/{slug}',
+      nota: 'IDs de fuente: 1=lamovie, 2=hackstore, 3=pelisplushd, 4=animeav1, 9=pelisplushd_bz, 10=pelisplustv, 11=cuevana. Van en la ruta: /{id}/anime/{slug}',
       meta: 'Búsqueda y detalle se enriquecen con TMDB (géneros, sinopsis, rating, poster, backdrop, temporadas)'
     });
   }
@@ -1318,7 +1323,7 @@ async function handleRequest(request, env) {
         !sourceParam &&
         pathSrc &&
         pathSrc !== 'search' &&
-        ['lamovie', 'hackstore', 'pelisplushd', 'pelisplushd_bz', 'pelisplustv', 'animeav1', 'jkanime', 'doramasflix'].indexOf(pathSrc) !== -1
+        ['lamovie', 'hackstore', 'pelisplushd', 'pelisplushd_bz', 'pelisplustv', 'cuevana', 'animeav1', 'jkanime', 'doramasflix'].indexOf(pathSrc) !== -1
       ) {
         sourceFilter = pathSrc;
       }
@@ -1336,6 +1341,7 @@ async function handleRequest(request, env) {
       else if (parts[0] === '6' || parts[0] === 'doramasflix') sourceFilter = 'doramasflix';
       else if (parts[0] === '5' || parts[0] === 'jkanime') sourceFilter = 'jkanime';
       else if (parts[0] === '10' || parts[0] === 'pelisplustv' || parts[0] === 'pptv') sourceFilter = 'pelisplustv';
+      else if (parts[0] === '11' || parts[0] === 'cuevana' || parts[0] === 'cuevana3' || parts[0] === 'mubiplex') sourceFilter = 'cuevana';
     }
     var resultados = await buscarUniversal(query, sourceFilter, limit);
       if (resultados.resultados) {
@@ -1549,6 +1555,28 @@ async function handleRequest(request, env) {
   }
 
 
+
+  // ---- Cuevana / mubiplex (source_id 11) ----
+  if (parts[0] === '11' || parts[0] === 'cuevana' || parts[0] === 'cuevana3' || parts[0] === 'mubiplex') {
+    try {
+      var originCv = origin || '';
+      var pageCv = parseInt(url.searchParams.get('page') || '1', 10) || 1;
+      var limitCv = parseInt(url.searchParams.get('limit') || '24', 10) || 24;
+      var qCv = (url.searchParams.get('q') || url.searchParams.get('query') || '').trim();
+      if (qCv || parts[1] === 'search') {
+        var hitsCv = await buscarCuevana(qCv || (parts[2] || ''), limitCv);
+        return json({ query: qCv, page: 1, count: hitsCv.length, results: hitsCv, fuente: 'cuevana', source_id: '11' });
+      }
+      if (!parts[1] || parts[1] === 'peliculas' || parts[1] === 'movies' || parts[1] === 'home') {
+        var listCv = await listarCuevanaPeliculas(pageCv, limitCv, originCv);
+        return json(listCv);
+      }
+      // detalle /11/pelicula/{tmdb_id} → path general abajo
+    } catch (errCv) {
+      return json({ success: false, fuente: 'cuevana', source_id: '11', error: errCv.message || String(errCv) }, 502);
+    }
+  }
+
   var pathSource = normalizarSourceId(parts[0] || '');
   var tipoIdx = pathSource ? 1 : 0;
   var tipoRuta = parts[tipoIdx];
@@ -1661,7 +1689,7 @@ async function handleRequest(request, env) {
         search: origin + '/search?q=matrix'
       },
       sources: { '1': 'lamovie', '2': 'hackstore', '3': 'pelisplushd', '4': 'animeav1',
-        '6': 'doramasflix', '9': 'pelisplushd_bz', '10': 'pelisplustv' }
+        '6': 'doramasflix', '9': 'pelisplushd_bz', '10': 'pelisplustv', '11': 'cuevana' }
     }, 400);
   }
 
@@ -1674,6 +1702,8 @@ async function handleRequest(request, env) {
       resultado = await scrapearPelisplus(targetUrl, commonOpts);
     } else if (source === 'pelisplustv') {
       resultado = await scrapearPelisplustv(targetUrl, commonOpts);
+    } else if (source === 'cuevana') {
+      resultado = await scrapearCuevana(targetUrl, commonOpts);
     } else if (source === 'hackstore') {
       resultado = await scrapearHackstore(targetUrl, commonOpts);
     } else if (source === 'jkanime') {
@@ -1731,6 +1761,7 @@ function normalizarSourceId(s) {
   if (s === '5' || s === 'jkanime' || s === 'jk') return 'jkanime';
   if (s === '9' || s === 'pelisplushd_bz' || s === 'ppbz' || s === 'pelisplushd.bz' || s === 'bz') return 'pelisplushd_bz';
   if (s === '10' || s === 'pelisplustv' || s === 'pptv' || s === 'pelisplustv.lat') return 'pelisplustv';
+  if (s === '11' || s === 'cuevana' || s === 'cuevana3' || s === 'mubiplex' || s === 'cuevana4prohd') return 'cuevana';
   return '';
 }
 
@@ -1745,6 +1776,7 @@ function sourceIdFromName(name) {
   if (name === 'lamovie') return '1';
   if (name === 'pelisplushd_bz') return '9';
   if (name === 'pelisplustv') return '10';
+  if (name === 'cuevana' || name === 'cuevana3' || name === 'mubiplex') return '11';
   return '1';
 }
 
@@ -1758,6 +1790,7 @@ function sourceNameFromId(id) {
   if (id === '1' || id === 'lamovie' || id === 'lm') return 'lamovie';
   if (id === '5' || id === 'jkanime' || id === 'jk') return 'jkanime';
   if (id === '10' || id === 'pelisplustv' || id === 'pptv') return 'pelisplustv';
+  if (id === '11' || id === 'cuevana' || id === 'mubiplex') return 'cuevana';
   return id || '';
 }
 
@@ -1803,6 +1836,8 @@ async function scrapearPorSlug(tipoRuta, slug, sourceParam, opts, origin) {
       add('doramasflix', DORAMASFLIX_BASE + '/peliculas/' + s);
       // pelisplustv.lat (solo si se fuerza /10/…; no altera cascada normal)
       add('pelisplustv', PELISPLUSTV_BASE + '/api/rest/v1/content/movie/' + s);
+      // cuevana / mubiplex (solo si se fuerza /11/…)
+      add('cuevana', MUBIPLEX_EMBED + '?id=' + s);
     } else if (tipoRuta === 'anime') {
       // ANIME: fuentes de anime primero
       add('jkanime', JKANIME_BASE + '/' + s + '/');
@@ -1952,6 +1987,7 @@ async function scrapearPorSlug(tipoRuta, slug, sourceParam, opts, origin) {
       var o2 = Object.assign({}, opts);
       if (c.fuente === 'pelisplushd' || c.fuente === 'pelisplushd_bz') r = await scrapearPelisplus(c.url, o2);
       else if (c.fuente === 'pelisplustv') r = await scrapearPelisplustv(c.url, o2);
+      else if (c.fuente === 'cuevana') r = await scrapearCuevana(c.url, o2);
       else if (c.fuente === 'animeav1') r = await scrapearAnimeAv1(c.url, o2);
       else if (c.fuente === 'doramasflix') r = await scrapearDoramasflix(c.url, o2);
       else if (c.fuente === 'hackstore') r = await scrapearHackstore(c.url, o2);
@@ -9193,6 +9229,7 @@ async function buscarUniversal(query, sourceFilter, limit) {
     { id: 'pelisplushd_bz', aliases: ['pelisplushd_bz', '9', 'ppbz', 'bz'], fn: function () { return buscarPelisplusBz(q, limit); } },
     { id: 'pelisplushd', aliases: ['pelisplushd', 'pelisplus', '3', 'pp'], fn: function () { return buscarPelisplus(q, limit); } },
     { id: 'pelisplustv', aliases: ['pelisplustv', '10', 'pptv'], fn: function () { return buscarPelisplustv(q, limit); } },
+    { id: 'cuevana', aliases: ['cuevana', '11', 'cuevana3', 'mubiplex'], fn: function () { return buscarCuevana(q, limit); } },
     { id: 'lamovie', aliases: ['lamovie', '1', 'lm'], fn: function () { return buscarLamovie(q, limit); } },
     { id: 'hackstore', aliases: ['hackstore', '2', 'hs'], fn: function () { return buscarHackstore(q, limit); } }
   ];
@@ -9222,7 +9259,7 @@ async function buscarUniversal(query, sourceFilter, limit) {
     if (sourceFilter !== 'all' && c.aliases.indexOf(sourceFilter) === -1) continue;
     if (sourceFilter === 'all') {
       // 10 (pelisplustv) aislado: solo /10/... o source=pelisplustv
-      if (c.id === 'pelisplushd' || c.id === 'lamovie' || c.id === 'hackstore' || c.id === 'pelisplustv') continue;
+      if (c.id === 'pelisplushd' || c.id === 'lamovie' || c.id === 'hackstore' || c.id === 'pelisplustv' || c.id === 'cuevana') continue;
     }
     var tms = (c.id === 'animeav1') ? 12000
       : ((c.id === 'pelisplushd' || c.id === 'pelisplushd_bz') ? 15000 : 8000);
@@ -17223,3 +17260,296 @@ async function scrapearPelisplustv(pageUrl, opts) {
   return detalle;
 }
 
+
+
+/* ========== cuevana4prohd.blogspot.com / mubiplex.lat (source_id 11) ========== */
+var __CUEVANA_CATALOG__ = { at: 0, items: null };
+
+async function cuevanaFetchCatalog() {
+  var now = Date.now();
+  if (__CUEVANA_CATALOG__.items && now - __CUEVANA_CATALOG__.at < 30 * 60 * 1000) {
+    return __CUEVANA_CATALOG__.items;
+  }
+  var res = await fetch(MUBIPLEX_API, {
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      Referer: CUEVANA_BASE + '/'
+    }
+  });
+  if (!res.ok) throw new Error('cuevana catalog HTTP ' + res.status);
+  var data = await res.json();
+  var items = (data && data.resultados) || [];
+  __CUEVANA_CATALOG__ = { at: now, items: items };
+  return items;
+}
+
+function cuevanaTmdbKey() {
+  return (typeof __TMDB_KEY__ !== 'undefined' && __TMDB_KEY__) ? __TMDB_KEY__ : CUEVANA_TMDB_KEY;
+}
+
+async function cuevanaTmdbMovie(tmdbId) {
+  var key = cuevanaTmdbKey();
+  if (!key || !tmdbId) return null;
+  try {
+    var url =
+      'https://api.themoviedb.org/3/movie/' + encodeURIComponent(tmdbId) +
+      '?api_key=' + encodeURIComponent(key) +
+      '&language=es-MX';
+    var res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch (_) {
+    return null;
+  }
+}
+
+async function cuevanaTmdbSearch(query, limit) {
+  var key = cuevanaTmdbKey();
+  if (!key || !query) return [];
+  try {
+    var url =
+      'https://api.themoviedb.org/3/search/movie?api_key=' + encodeURIComponent(key) +
+      '&language=es-MX&query=' + encodeURIComponent(query);
+    var res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return [];
+    var data = await res.json();
+    return ((data && data.results) || []).slice(0, limit || 20);
+  } catch (_) {
+    return [];
+  }
+}
+
+function cuevanaDecodeStreamToken(fileUrl) {
+  try {
+    var u = String(fileUrl || '');
+    var m = u.match(/[?&]token=([^&]+)/i);
+    if (!m) return null;
+    var b64 = decodeURIComponent(m[1]);
+    var bin = atob(b64);
+    if (/^https?:\/\//i.test(bin)) return bin;
+  } catch (_) {}
+  return null;
+}
+
+async function cuevanaExtractStream(tmdbId) {
+  var embedUrl = MUBIPLEX_EMBED + '?id=' + encodeURIComponent(tmdbId);
+  var res = await fetch(embedUrl, {
+    headers: {
+      Accept: 'text/html',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      Referer: CUEVANA_BASE + '/'
+    }
+  });
+  if (!res.ok) return [];
+  var html = await res.text();
+  var reps = [];
+  var seen = Object.create(null);
+  function add(file, type) {
+    if (!file || seen[file]) return;
+    seen[file] = true;
+    var direct = cuevanaDecodeStreamToken(file) || null;
+    var row = {
+      url: file,
+      link: file,
+      stream_url: direct || file,
+      play_url: direct || file,
+      idioma: 'Latino',
+      language: 'LATINO',
+      lang: 'Latino',
+      lang_code: 'LAT',
+      servidor: 'Cuevana',
+      server: 'cuevana',
+      name: 'Cuevana',
+      provider: 'cuevana',
+      tipo: type || 'mp4',
+      fuente: 'cuevana',
+      embed: embedUrl
+    };
+    if (direct && direct !== file) row.url_direct = direct;
+    reps.push(row);
+  }
+  var reFile = /file\s*:\s*["']([^"']+)["']/gi;
+  var m;
+  while ((m = reFile.exec(html)) !== null) {
+    add(m[1], /m3u8/i.test(m[1]) ? 'hls' : 'mp4');
+  }
+  var reSrc = /["'](https?:\/\/[^"']*(?:workers\.dev|cdn\.|\.mp4|m3u8)[^"']*)["']/gi;
+  while ((m = reSrc.exec(html)) !== null) {
+    if (/vast|adexchange|select\.php/i.test(m[1])) continue;
+    add(m[1], /m3u8/i.test(m[1]) ? 'hls' : 'mp4');
+  }
+  if (!reps.length) {
+    reps.push({
+      url: embedUrl,
+      link: embedUrl,
+      idioma: 'Latino',
+      language: 'LATINO',
+      lang_code: 'LAT',
+      servidor: 'CuevanaEmbed',
+      server: 'cuevana',
+      name: 'Cuevana Embed',
+      provider: 'cuevana',
+      tipo: 'iframe',
+      iframe: true,
+      fuente: 'cuevana'
+    });
+  }
+  return reps;
+}
+
+function mapCuevanaListItem(it, origin, meta) {
+  meta = meta || {};
+  var tid = String((it && it.tmdb_id) || meta.id || '').trim();
+  if (!tid) return null;
+  var title = meta.title || meta.original_title || ('TMDB ' + tid);
+  var year = meta.release_date ? String(meta.release_date).slice(0, 4) : null;
+  var poster = meta.poster_path ? ('https://image.tmdb.org/t/p/w500' + meta.poster_path) : null;
+  return {
+    title: title,
+    titulo: title,
+    slug: tid,
+    url: (origin || '') + '/11/pelicula/' + tid,
+    link: CUEVANA_BASE + '/?id=' + tid,
+    portada: poster,
+    year: year,
+    source: 'cuevana',
+    type: 'Pelicula',
+    tipo: 'Pelicula',
+    source_id: '11',
+    tmdb_id: tid,
+    url_vid: (origin || '') + '/11/pelicula/b/' + tid,
+    rating: meta.vote_average != null ? Number(meta.vote_average) : null,
+    short_link: (it && it.short_link) || (MUBIPLEX_EMBED + '?id=' + tid)
+  };
+}
+
+async function listarCuevanaPeliculas(page, limit, origin) {
+  page = page || 1;
+  limit = limit || 24;
+  var items = await cuevanaFetchCatalog();
+  var total = items.length;
+  var totalPages = Math.max(1, Math.ceil(total / limit));
+  var start = (page - 1) * limit;
+  var slice = items.slice(start, start + limit);
+  var results = new Array(slice.length);
+  var CONC = 6;
+  var i = 0;
+  async function worker() {
+    while (i < slice.length) {
+      var idx = i++;
+      var it = slice[idx];
+      var meta = await cuevanaTmdbMovie(it.tmdb_id);
+      results[idx] = mapCuevanaListItem(it, origin, meta || { id: it.tmdb_id });
+    }
+  }
+  var jobs = [];
+  for (var c = 0; c < Math.min(CONC, slice.length); c++) jobs.push(worker());
+  await Promise.all(jobs);
+  return {
+    success: true,
+    fuente: 'cuevana',
+    source_id: '11',
+    kind: 'movie',
+    page: page,
+    limit: limit,
+    total: total,
+    total_pages: totalPages,
+    results: results.filter(Boolean)
+  };
+}
+
+async function buscarCuevana(query, limit) {
+  limit = limit || 20;
+  var q = String(query || '').trim();
+  if (!q) return [];
+  var items = await cuevanaFetchCatalog();
+  var byId = Object.create(null);
+  for (var i = 0; i < items.length; i++) {
+    if (items[i] && items[i].tmdb_id) byId[String(items[i].tmdb_id)] = items[i];
+  }
+  if (/^\d+$/.test(q) && byId[q]) {
+    var meta0 = await cuevanaTmdbMovie(q);
+    var m0 = mapCuevanaListItem(byId[q], 'https://moviezone.tvjz.workers.dev', meta0 || { id: q });
+    return m0 ? [m0] : [];
+  }
+  var tmdbHits = await cuevanaTmdbSearch(q, 40);
+  var out = [];
+  for (var t = 0; t < tmdbHits.length && out.length < limit; t++) {
+    var th = tmdbHits[t];
+    var tid = String(th.id);
+    if (!byId[tid]) continue;
+    var mapped = mapCuevanaListItem(byId[tid], 'https://moviezone.tvjz.workers.dev', th);
+    if (mapped) out.push(mapped);
+  }
+  return out;
+}
+
+async function scrapearCuevana(pageUrl, opts) {
+  opts = opts || {};
+  var u = String(pageUrl || '');
+  var tmdbId = null;
+  var m1 = u.match(/[?&]id=(\d+)/i);
+  var m2 = u.match(/\/(?:pelicula|movie)\/(?:b\/)?(\d+)/i);
+  var m3 = u.match(/^(\d+)$/);
+  if (m1) tmdbId = m1[1];
+  else if (m2) tmdbId = m2[1];
+  else if (m3) tmdbId = m3[1];
+  else {
+    var slug = u.replace(/^https?:\/\/[^\/]+/, '').replace(/^\/+/, '');
+    slug = slug.split('/').filter(Boolean).pop() || slug;
+    slug = decodeURIComponent(String(slug || '').replace(/-/g, ' '));
+    var hits = await buscarCuevana(slug, 5);
+    if (hits.length) tmdbId = String(hits[0].tmdb_id);
+  }
+  if (!tmdbId) throw new Error('cuevana: no se pudo resolver tmdb_id');
+
+  var catalog = await cuevanaFetchCatalog();
+  var found = null;
+  for (var i = 0; i < catalog.length; i++) {
+    if (String(catalog[i].tmdb_id) === String(tmdbId)) {
+      found = catalog[i];
+      break;
+    }
+  }
+  if (!found) throw new Error('cuevana: tmdb_id ' + tmdbId + ' no está en el catálogo');
+
+  var meta = await cuevanaTmdbMovie(tmdbId);
+  var title = (meta && (meta.title || meta.original_title)) || ('TMDB ' + tmdbId);
+  var year = meta && meta.release_date ? String(meta.release_date).slice(0, 4) : null;
+  var poster = meta && meta.poster_path ? ('https://image.tmdb.org/t/p/w500' + meta.poster_path) : null;
+  var backdrop = meta && meta.backdrop_path ? ('https://image.tmdb.org/t/p/w1280' + meta.backdrop_path) : null;
+  var generos = (meta && meta.genres) ? meta.genres.map(function (g) { return g.name; }) : [];
+  var reps = await cuevanaExtractStream(tmdbId);
+
+  return {
+    success: true,
+    fuente: 'cuevana',
+    source_id: '11',
+    tipo: 'Pelicula',
+    link: CUEVANA_BASE + '/',
+    slug: String(tmdbId),
+    titulo: title,
+    titulo_original: (meta && meta.original_title) || null,
+    portada: poster,
+    portada_fuente_raw: poster,
+    backdrop: backdrop,
+    descripcion: (meta && meta.overview) || '',
+    year: year,
+    fecha_estreno: (meta && meta.release_date) || null,
+    rating: meta && meta.vote_average != null ? Number(meta.vote_average) : null,
+    rating_source: 'tmdb',
+    generos: generos,
+    genero: generos.join(', '),
+    duracion: (meta && meta.runtime) || null,
+    duracion_texto: meta && meta.runtime ? (meta.runtime + ' min') : null,
+    tmdb_id: Number(tmdbId) || tmdbId,
+    imdb_id: (meta && meta.imdb_id) || null,
+    poster_source: 'tmdb',
+    url_extract: 'https://moviezone.tvjz.workers.dev/11/pelicula/' + tmdbId,
+    url_vid: 'https://moviezone.tvjz.workers.dev/11/pelicula/b/' + tmdbId,
+    total: reps.length,
+    reproductores: reps,
+    embeds: reps.map(function (r) { return r.url; })
+  };
+}
