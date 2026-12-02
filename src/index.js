@@ -11678,16 +11678,53 @@ async function resolveEmbed69ToPlayers(embedUrl) {
         if (!url || seen[url]) continue;
         if (!/^https?:\/\//i.test(url)) continue;
 
-        seen[url] = true;
         var serv = emb.servername || (typeof extraerServidor === 'function' ? extraerServidor(url) : null) || 'Server';
+        var prov = '';
+        try { prov = detectarProviderEmbedFull(url) || ''; } catch (eP) {}
+        if (!prov) {
+          var sl = String(serv || '').toLowerCase();
+          if (/streamwish|wish/i.test(sl) || /hglink|streamwish|flaswish/i.test(url)) prov = 'streamwish';
+          else if (/vidhide|filelions|earnvids|smoothpre|morencius/i.test(sl + url)) prov = 'vidhide';
+          else if (/voe/i.test(sl + url)) prov = 'voe';
+          else if (/uqload|uqlink/i.test(sl + url)) prov = 'uqload';
+        }
 
-        out.push({
-          url: url,
+        // Solo devolvemos streams ya resueltos (HLS/m3u8). Los embeds intermedios
+        // de streamwish/vidhide/voe ya viven dentro del propio embed69.
+        var hlsUrl = null;
+        var poster = null;
+        var duration = null;
+        try {
+          if (prov === 'streamwish' || prov === 'vidhide' || prov === 'voe' || prov === 'uqload' || prov === 'goodstream') {
+            var resolved = await resolveByProvider(url, prov, null);
+            if (resolved && !resolved.error) {
+              hlsUrl = resolved.master || resolved.url || null;
+              if (resolved.poster) poster = resolved.poster;
+              if (resolved.duration != null) duration = resolved.duration;
+            }
+          }
+        } catch (eRes) {
+          hlsUrl = null;
+        }
+
+        // Si no se pudo resolver a HLS, no lo agregamos (evita devolver embeds intermedios)
+        if (!hlsUrl || !/^https?:\/\//i.test(hlsUrl)) continue;
+        if (seen[hlsUrl]) continue;
+        seen[hlsUrl] = true;
+        seen[url] = true;
+
+        var item = {
+          url: hlsUrl,
           idioma: lang,
-          servidor: serv,
-          tipo: 'reproductor',
-          via: 'embed69'
-        });
+          servidor: serv || prov || 'Server',
+          tipo: 'hls',
+          via: 'embed69',
+          provider: prov || null,
+          source_embed: url
+        };
+        if (poster) item.poster = poster;
+        if (duration != null) item.duration = duration;
+        out.push(item);
       }
     }
   } catch (e69) {
