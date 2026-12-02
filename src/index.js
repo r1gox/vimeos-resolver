@@ -909,6 +909,22 @@ async function handleRequest(request, env) {
 
     try {
       var catalogo = null;
+      // Cuevana (11): /11/peliculas?page=1 — catálogo mubiplex
+      var esCuevanaCat =
+        String(parts[0]) === '11' || parts[0] === 'cuevana' || parts[0] === 'cuevana3' || parts[0] === 'mubiplex' ||
+        srcCat === 'cuevana' || srcCat === '11' || srcCat === 'mubiplex';
+      if (esCuevanaCat) {
+        if (catSeccion === 'peliculas' || catSeccion === 'movies' || catSeccion === 'home' || catSeccion === '') {
+          var limitCvCat = parseInt(url.searchParams.get('limit') || '24', 10) || 24;
+          return json(await listarCuevanaPeliculas(pageNum, limitCvCat, origin));
+        }
+        return json({
+          success: false,
+          fuente: 'cuevana',
+          source_id: '11',
+          error: 'Cuevana solo soporta peliculas. Usa /11/peliculas?page=1'
+        }, 400);
+      }
       if (esAnimeAv1Cat && (catSeccion === 'animes' || catSeccion === 'episodios' || catSeccion === 'home')) {
         // Home: recientes (eps) / agregados (animes nuevos)
         if (
@@ -952,13 +968,14 @@ async function handleRequest(request, env) {
             if (String(parts[0]) !== '3' && parts[0] !== 'pelisplushd' && parts[0] !== 'pp' && String(parts[0]) !== '9' && parts[0] !== 'pelisplushd_bz' && parts[0] !== 'ppbz') {
               return json({
                 success: false,
-                error: 'Catalogos: /1|2|3|9/peliculas|series|animes?page=  o AnimeAV1 /4/...',
+                error: 'Catalogos: /1|2|3|9/11/peliculas|series|animes?page=  o AnimeAV1 /4/...',
                 ejemplos: {
                   lamovie: origin + '/1/peliculas?page=1',
                   hackstore: origin + '/2/peliculas?page=1',
                   pelisplus: origin + '/3/peliculas/estrenos',
                   bz: origin + '/9/peliculas?page=1',
-                  animeav1: origin + '/4/animes/estrenos'
+                  animeav1: origin + '/4/animes/estrenos',
+                  cuevana: origin + '/11/peliculas?page=1'
                 }
               }, 400);
             }
