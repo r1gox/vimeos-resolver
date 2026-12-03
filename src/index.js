@@ -11735,8 +11735,6 @@ async function resolveEmbed69ToPlayers(embedUrl) {
         }
 
         if (!url || seen[url]) continue;
-        if (!/^https?:\/\//i.test(url)) continue;
-
         var serv = emb.servername || (typeof extraerServidor === 'function' ? extraerServidor(url) : null) || 'Server';
         var prov = '';
         try { prov = detectarProviderEmbedFull(url) || ''; } catch (eP) {}
@@ -11749,41 +11747,28 @@ async function resolveEmbed69ToPlayers(embedUrl) {
         }
 
         // Solo devolvemos streams ya resueltos (HLS/m3u8). Los embeds intermedios
-        // de streamwish/vidhide/voe ya viven dentro del propio embed69.
-        var hlsUrl = null;
-        var poster = null;
-        var duration = null;
-        try {
-          if (prov === 'streamwish' || prov === 'vidhide' || prov === 'voe' || prov === 'uqload' || prov === 'goodstream') {
-            var resolved = await resolveByProvider(url, prov, null);
-            if (resolved && !resolved.error) {
-              hlsUrl = resolved.master || resolved.url || null;
-              if (resolved.poster) poster = resolved.poster;
-              if (resolved.duration != null) duration = resolved.duration;
-            }
-          }
-        } catch (eRes) {
-          hlsUrl = null;
-        }
-
-        // Si no se pudo resolver a HLS, no lo agregamos (evita devolver embeds intermedios)
-        if (!hlsUrl || !/^https?:\/\//i.test(hlsUrl)) continue;
-        if (seen[hlsUrl]) continue;
-        seen[hlsUrl] = true;
+        // Como Uqload: devolver el embed; attachStreamUrl arma /vidhide|wish|voe/streamurl
+        if (!url || !/^https?:\/\//i.test(url)) continue;
+        if (seen[url]) continue;
         seen[url] = true;
 
-        var item = {
-          url: hlsUrl,
+        var servName = serv || prov || 'Server';
+        if (prov === 'streamwish') servName = 'Streamwish';
+        else if (prov === 'vidhide') servName = 'Vidhide';
+        else if (prov === 'voe') servName = 'Voe';
+        else if (prov === 'uqload') servName = 'Uqload';
+        else if (prov === 'goodstream') servName = 'Goodstream';
+
+        out.push({
+          url: url,
           idioma: lang,
-          servidor: serv || prov || 'Server',
-          tipo: 'hls',
+          servidor: servName,
+          tipo: 'reproductor',
           via: 'embed69',
           provider: prov || null,
-          source_embed: url
-        };
-        if (poster) item.poster = poster;
-        if (duration != null) item.duration = duration;
-        out.push(item);
+          source_embed: url,
+          link: url
+        });
       }
     }
   } catch (e69) {
