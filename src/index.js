@@ -2919,22 +2919,36 @@ async function handleProxy(request, targetUrl) {
   var isMp4Upload = /(^|\.)mp4upload\.com$/i.test(host);
 
   var referers = [];
-  var isVimeos = host.indexOf('vimeos') !== -1;
+  var hAll = (host + ' ' + targetUrl).toLowerCase();
+  var isVimeos = /vimeos\.(net|zip)|player\.vimeos/i.test(hAll);
+  var isVidhide = /vidhide|morencius|dramiyos|acek-cdn|filelions|smoothpre|earnvids|spacecolony/i.test(hAll);
+  var isStreamwish = /streamwish|hglink|flaswish|strwish|premilkyway|individualbranding/i.test(hAll);
+
+  // 1) ref de la query (el más importante si el player lo manda)
+  if (refParam) referers.push(refParam);
+
   if (isVimeos) {
+    // Solo Vimeos (fuentes 1 y 2 / resolve vimeos)
     referers.push('https://vimeos.net/');
     referers.push('https://www.vimeos.net/');
-    if (refParam && refParam.indexOf('vimeos.net') !== -1 && refParam.indexOf('vimeos.zip') === -1) {
-      referers.push(refParam);
-    }
     referers.push('https://vimeos.zip/');
+  } else if (isVidhide) {
+    referers.push('https://morencius.com/');
+    referers.push('https://vidhidepro.com/');
+    referers.push('https://vidhidepre.com/');
+  } else if (isStreamwish) {
+    referers.push('https://hglink.to/');
+    referers.push('https://streamwish.to/');
+    referers.push('https://flaswish.com/');
+    referers.push('https://strwish.com/');
+  } else if (isMp4Upload) {
+    referers.push('https://www.mp4upload.com/');
   } else {
-    if (refParam) referers.push(refParam);
-    // CDN tipo acek / hls2: suelen exigir Referer del player (vidhide/morencius/streamwish)
-    if (/acek-cdn|freshflower|urlset|hls2\./i.test(host + targetUrl)) {
+    // genérico HLS
+    if (/hls2|urlset|master\.m3u8/i.test(hAll)) {
       referers.push('https://morencius.com/');
-      referers.push('https://vidhidepro.com/');
-      referers.push('https://streamwish.to/');
       referers.push('https://hglink.to/');
+      referers.push('https://streamwish.to/');
     }
     if (host) referers.push('https://' + host + '/');
   }
@@ -2947,7 +2961,15 @@ async function handleProxy(request, targetUrl) {
     seenR[rr] = 1;
     refs.push(rr);
   }
-  if (!refs.length) refs.push('https://vimeos.net/');
+  // Nunca caer en vimeos si no es vimeos
+  if (!refs.length) {
+    if (isVidhide) refs.push('https://morencius.com/');
+    else if (isStreamwish) refs.push('https://hglink.to/');
+    else if (isMp4Upload) refs.push('https://www.mp4upload.com/');
+    else if (isVimeos) refs.push('https://vimeos.net/');
+    else if (host) refs.push('https://' + host + '/');
+    else refs.push('https://morencius.com/');
+  }
 
   var upstream = null;
   var usedRef = refs[0];
@@ -2961,7 +2983,13 @@ async function handleProxy(request, targetUrl) {
       'Referer': usedRef,
       'Origin': (function () {
         try { return new URL(usedRef).origin; }
-        catch (e) { return isMp4Upload ? 'https://www.mp4upload.com' : 'https://vimeos.net'; }
+        catch (e) {
+          if (isMp4Upload) return 'https://www.mp4upload.com';
+          if (typeof isVidhide !== 'undefined' && isVidhide) return 'https://morencius.com';
+          if (typeof isStreamwish !== 'undefined' && isStreamwish) return 'https://hglink.to';
+          if (typeof isVimeos !== 'undefined' && isVimeos) return 'https://vimeos.net';
+          return 'https://morencius.com';
+        }
       })(),
       'Sec-Fetch-Dest': 'empty',
       'Sec-Fetch-Mode': 'cors',
@@ -3076,7 +3104,11 @@ async function handleProxy(request, targetUrl) {
       target: String(targetUrl).slice(0, 200),
       referer: usedRef,
       direct_url: targetUrl,
-      headers: { Referer: 'https://vimeos.net/', Origin: 'https://vimeos.net' },
+      headers: (function () {
+        var o = usedRef;
+        try { o = new URL(usedRef).origin; } catch (eH) {}
+        return { Referer: usedRef, Origin: o };
+      })(),
       hint: 'El CDN bloqueó la solicitud. Comprueba el Referer o usa la URL directa si el reproductor permite enviar headers.',
       body: snip
     }, 502);
@@ -3504,10 +3536,22 @@ async function resolveStreamwishEmbed(embedUrl, origin) {
   var cacheKey = 'sw:' + embedUrl;
   var cached = cacheGet(cacheKey);
   if (cached) {
-    if (origin && cached.url && !cached.proxy_url) {
+    if (origin && cached.url) {
       cached = Object.assign({}, cached);
-      cached.proxy_url = origin + '/proxy?url=' + encodeURIComponent(cached.url);
-      if (cached.master) cached.proxy_master = origin + '/proxy?url=' + encodeURIComponent(cached.master);
+      var refC = 'https://hglink.to/';
+      try {
+        if (embedUrl) refC = new URL(embedUrl).origin + '/';
+      } catch (eC) {}
+      cached.proxy_url = (typeof proxyUrlFor === 'function')
+        ? proxyUrlFor(origin, cached.url, refC)
+        : (origin + '/proxy?url=' + encodeURIComponent(cached.url) + '&ref=' + encodeURIComponent(refC));
+      if (cached.master) {
+        cached.proxy_master = (typeof proxyUrlFor === 'function')
+          ? proxyUrlFor(origin, cached.master, refC)
+          : cached.proxy_url;
+      }
+      cached.play_url = cached.proxy_url;
+      cached.headers = { Referer: refC, Origin: refC.replace(/\/$/, '') };;
     }
     return cached;
   }
@@ -3556,8 +3600,16 @@ async function resolveStreamwishEmbed(embedUrl, origin) {
     variants: variants
   };
   if (origin) {
-    out.proxy_url = origin + '/proxy?url=' + encodeURIComponent(master);
-    out.proxy_master = origin + '/proxy?url=' + encodeURIComponent(master);
+    var refSw = 'https://' + (got.host || 'hglink.to') + '/';
+    try {
+      if (embedUrl) refSw = new URL(embedUrl).origin + '/';
+    } catch (eR) {}
+    out.proxy_url = (typeof proxyUrlFor === 'function')
+      ? proxyUrlFor(origin, master, refSw)
+      : (origin + '/proxy?url=' + encodeURIComponent(master) + '&ref=' + encodeURIComponent(refSw));
+    out.proxy_master = out.proxy_url;
+    out.play_url = out.proxy_url;
+    out.headers = { Referer: refSw, Origin: refSw.replace(/\/$/, '') };;
   }
   cacheSet(cacheKey, out);
   return out;
@@ -3596,8 +3648,18 @@ async function resolveVidhideEmbed(embedUrl, origin) {
     master: master,
     all_sources: urls
   };
-  if (origin) {
-    out.proxy_url = origin + '/proxy?url=' + encodeURIComponent(master) + '&ref=' + encodeURIComponent(got.used);
+  var refVh = 'https://morencius.com/';
+  try {
+    if (embedUrl) refVh = new URL(embedUrl).origin + '/';
+    else if (got.used) refVh = new URL(got.used).origin + '/';
+  } catch (eV) {}
+  if (origin && master) {
+    out.proxy_url = (typeof proxyUrlFor === 'function')
+      ? proxyUrlFor(origin, master, refVh)
+      : (origin + '/proxy?url=' + encodeURIComponent(master) + '&ref=' + encodeURIComponent(refVh));
+    out.proxy_master = out.proxy_url;
+    out.play_url = out.proxy_url;
+    out.headers = { Referer: refVh, Origin: refVh.replace(/\/$/, '') };;
   }
   return out;
 }
@@ -4304,15 +4366,18 @@ function attachStreamUrl(origin, rep) {
     // suelen estar ligados a IP; el proxy del Worker los puede servir.
     // Si la URL es del player (morencius.com/stream/...) el cliente puede usar `url` directo.
     var ref = rep.source_embed || rep.resolved_embed || '';
-    var needsProxy = /acek-cdn|urlset|hls2\//i.test(u) || /[?&]t=/.test(u);
+    var needsProxy = /acek-cdn|dramiyos|premilkyway|urlset|hls2\//i.test(u) || /[?&]t=/.test(u);
     if (needsProxy && origin) {
       // Como Hackstore/Vimeos: PROXY_BASE externo si existe (CF → 403 en acek-cdn)
       if (typeof proxyUrlFor === 'function') {
-        rep.stream_url = proxyUrlFor(
-          origin,
-          u,
-          ref || 'https://embed69.org/'
-        );
+        var refAuto = ref;
+        if (!refAuto) {
+          if (/dramiyos|morencius|vidhide|acek/i.test(u)) refAuto = 'https://morencius.com/';
+          else if (/premilkyway|hglink|streamwish|flaswish/i.test(u)) refAuto = 'https://hglink.to/';
+          else if (/vimeos/i.test(u)) refAuto = 'https://vimeos.net/';
+          else refAuto = 'https://morencius.com/';
+        }
+        rep.stream_url = proxyUrlFor(origin, u, refAuto);
       } else {
         rep.stream_url =
           origin +
@@ -11746,7 +11811,6 @@ async function resolveEmbed69ToPlayers(embedUrl) {
           else if (/uqload|uqlink/i.test(sl + url)) prov = 'uqload';
         }
 
-        // Solo devolvemos streams ya resueltos (HLS/m3u8). Los embeds intermedios
         // Como Uqload: devolver el embed; attachStreamUrl arma /vidhide|wish|voe/streamurl
         if (!url || !/^https?:\/\//i.test(url)) continue;
         if (seen[url]) continue;
