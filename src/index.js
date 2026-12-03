@@ -4451,9 +4451,8 @@ function attachStreamUrl(origin, rep) {
 function attachStreamUrlList(origin, list) {
   if (!Array.isArray(list)) return list;
   // Orden preferido, pero stream_url en TODOS (solo URL, sin resolver → rápido)
-  list.sort(function (a, b) {
-    return rankingReproductorHls(a) - rankingReproductorHls(b);
-  });
+  var ordenados = ordenarReproductoresConEmbed69(list);
+  for (var oi = 0; oi < ordenados.length; oi++) list[oi] = ordenados[oi];
   for (var i = 0; i < list.length; i++) {
     var rep = list[i];
     if (!rep || !rep.url) continue;
@@ -8622,6 +8621,53 @@ function rankingReproductorHls(rep) {
   return 999; // no es HLS resoluble
 }
 
+/**
+ * Orden interno de los enlaces extraídos de Embed69:
+ * 1) contenedor original /f/
+ * 2) Vidhide
+ * 3) Embed69 /uqlink.php
+ * 4) los demás servidores
+ *
+ * Solo reordena entre sí los elementos marcados via='embed69';
+ * conserva intacto el orden relativo de todos los demás reproductores.
+ */
+function prioridadPlayerEmbed69(rep) {
+  var u = String((rep && rep.url) || '').toLowerCase();
+  var p = String((rep && rep.provider) || '').toLowerCase();
+  var s = String((rep && rep.servidor) || '').toLowerCase();
+
+  if (/embed69\\.org\\/f\\//i.test(u)) return 0;
+  if (p === 'vidhide' || /vidhide|morencius|filelions|earnvids|smoothpre/i.test(u + ' ' + s)) return 1;
+  if (/embed69\.org\/uqlink\.php/i.test(u)) return 2;
+  return 3;
+}
+
+function ordenarReproductoresConEmbed69(list) {
+  if (!Array.isArray(list) || !list.length) return list || [];
+
+  var ordenados = list.slice().sort(function (a, b) {
+    return rankingReproductorHls(a) - rankingReproductorHls(b);
+  });
+
+  var posiciones = [];
+  var embed69 = [];
+  for (var i = 0; i < ordenados.length; i++) {
+    if (ordenados[i] && String(ordenados[i].via || '').toLowerCase() === 'embed69') {
+      posiciones.push(i);
+      embed69.push(ordenados[i]);
+    }
+  }
+
+  embed69.sort(function (a, b) {
+    return prioridadPlayerEmbed69(a) - prioridadPlayerEmbed69(b);
+  });
+
+  for (var j = 0; j < posiciones.length; j++) {
+    ordenados[posiciones[j]] = embed69[j];
+  }
+  return ordenados;
+}
+
 function esReproductorHlsResoluble(rep) {
   return rankingReproductorHls(rep) < 900;
 }
@@ -8629,9 +8675,7 @@ function esReproductorHlsResoluble(rep) {
 /** Ordena todos los reproductores (vimeos primero, voe último). NO elimina ninguno. */
 function elegirReproductoresRapidos(list) {
   if (!Array.isArray(list) || !list.length) return list || [];
-  return list.slice().sort(function (a, b) {
-    return rankingReproductorHls(a) - rankingReproductorHls(b);
-  });
+  return ordenarReproductoresConEmbed69(list);
 }
 
 /** Capítulo: solo lo necesario para reproducir (meta en detalle de la serie) */
@@ -8671,9 +8715,7 @@ function formatearCapituloRespuesta(item, origin, ctx) {
   reproductores = repsClean;
 
   // Orden: vimeos > streamwish > vidhide > goodstream > otros > voe último
-  reproductores.sort(function (a, b) {
-    return rankingReproductorHls(a) - rankingReproductorHls(b);
-  });
+  reproductores = ordenarReproductoresConEmbed69(reproductores);
 
   // stream_url en TODOS (solo arma URL, no resuelve HLS aquí → respuesta rápida)
   for (var ri2 = 0; ri2 < reproductores.length; ri2++) {
@@ -11666,6 +11708,23 @@ async function scrapearLamovie(pageUrl, opts) {
 
 async function resolveEmbed69ToPlayers(embedUrl) {
   var out = [];
+
+  // Conservar siempre el contenedor original Embed69 (/f/...) como primer reproductor.
+  // No se sustituye por los enlaces internos que se extraen después.
+  if (/embed69\\.org\\/f\\//i.test(String(embedUrl || ''))) {
+    out.push({
+      url: String(embedUrl),
+      idioma: 'Desconocido',
+      servidor: 'Embed69',
+      tipo: 'reproductor',
+      via: 'embed69',
+      provider: 'embed69',
+      source_embed: String(embedUrl),
+      link: String(embedUrl),
+      iframe: true
+    });
+  }
+
   try {
     var res = await fetch(embedUrl, {
       headers: Object.assign({}, HEADERS, {
@@ -11773,6 +11832,7 @@ async function resolveEmbed69ToPlayers(embedUrl) {
     }
 
     var seen = {};
+    if (out.length && out[0].url) seen[out[0].url] = true;
     for (var fi = 0; fi < dataLink.length; fi++) {
       var block = dataLink[fi] || {};
       var lang = block.video_language || block.language || 'Desconocido';
