@@ -4306,14 +4306,24 @@ function attachStreamUrl(origin, rep) {
     var ref = rep.source_embed || rep.resolved_embed || '';
     var needsProxy = /acek-cdn|urlset|hls2\//i.test(u) || /[?&]t=/.test(u);
     if (needsProxy && origin) {
-      rep.stream_url =
-        origin +
-        '/proxy?url=' +
-        encodeURIComponent(u) +
-        (ref ? '&ref=' + encodeURIComponent(ref) : '');
+      // Como Hackstore/Vimeos: PROXY_BASE externo si existe (CF → 403 en acek-cdn)
+      if (typeof proxyUrlFor === 'function') {
+        rep.stream_url = proxyUrlFor(
+          origin,
+          u,
+          ref || 'https://embed69.org/'
+        );
+      } else {
+        rep.stream_url =
+          origin +
+          '/proxy?url=' +
+          encodeURIComponent(u) +
+          (ref ? '&ref=' + encodeURIComponent(ref) : '');
+      }
     } else {
       delete rep.stream_url;
     }
+    
     return rep;
   }
   var prov = null;
@@ -8607,7 +8617,11 @@ function formatearCapituloRespuesta(item, origin, ctx) {
     var u2 = String(rp2.url);
     if (/\.m3u8(\?|$)/i.test(u2) || /master\.txt(\?|$)/i.test(u2)) {
       rp2.hls = u2;
-      rp2.stream_url = origin + '/proxy?url=' + encodeURIComponent(u2);
+      // Fuente 9 / HLS: igual que Hackstore → PROXY_BASE si está configurado
+      rp2.stream_url =
+        typeof proxyUrlFor === 'function'
+          ? proxyUrlFor(origin, u2, 'https://embed69.org/')
+          : origin + '/proxy?url=' + encodeURIComponent(u2);
       rp2.hls_resolve = rp2.stream_url;
       rp2.tipo = 'hls';
       continue;
