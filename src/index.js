@@ -8636,7 +8636,7 @@ function prioridadPlayerEmbed69(rep) {
   var p = String((rep && rep.provider) || '').toLowerCase();
   var s = String((rep && rep.servidor) || '').toLowerCase();
 
-  if (/embed69\\.org\\/f\\//i.test(u)) return 0;
+  if (/embed69\.org\/f\//i.test(u)) return 0;
   if (p === 'vidhide' || /vidhide|morencius|filelions|earnvids|smoothpre/i.test(u + ' ' + s)) return 1;
   if (/embed69\.org\/uqlink\.php/i.test(u)) return 2;
   return 3;
@@ -11711,7 +11711,7 @@ async function resolveEmbed69ToPlayers(embedUrl) {
 
   // Conservar siempre el contenedor original Embed69 (/f/...) como primer reproductor.
   // No se sustituye por los enlaces internos que se extraen después.
-  if (/embed69\\.org\\/f\\//i.test(String(embedUrl || ''))) {
+  if (/embed69\.org\/f\//i.test(String(embedUrl || ''))) {
     out.push({
       url: String(embedUrl),
       idioma: 'Desconocido',
