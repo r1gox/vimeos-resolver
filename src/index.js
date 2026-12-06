@@ -2912,6 +2912,8 @@ function rewriteM3u8(body, baseUrl, proxyBase) {
 async function handleProxy(request, targetUrl) {
   var reqUrl = new URL(request.url);
   var refParam = reqUrl.searchParams.get('ref') || '';
+  var xvsParam = reqUrl.searchParams.get('xvs') || reqUrl.searchParams.get('xvsp') ||
+    request.headers.get('X-XVS-Playback') || request.headers.get('x-xvs-playback') || '';
   var host = '';
   try { host = new URL(targetUrl).hostname || ''; } catch (eH) {}
 
@@ -2995,6 +2997,11 @@ async function handleProxy(request, targetUrl) {
       'Sec-Fetch-Mode': 'cors',
       'Sec-Fetch-Site': 'cross-site'
     };
+    // Vimeos CDN: sin este header → 403 (pg_credential del challenge)
+    if (xvsParam) headers['X-XVS-Playback'] = xvsParam;
+    else if (isVimeos && request.headers.get('X-XVS-Playback')) {
+      headers['X-XVS-Playback'] = request.headers.get('X-XVS-Playback');
+    }
 
     // El Roku puede pedir el archivo por fragmentos. Reenviar esos rangos
     // exactamente como llegan, sin convertirlos en una descarga completa.
@@ -3077,7 +3084,8 @@ async function handleProxy(request, targetUrl) {
     (buf && buf.byteLength < 500000 && new TextDecoder().decode(buf.slice(0, 8)).indexOf('#EXT') === 0);
 
   var origin = new URL(request.url).origin;
-  var proxyBase = origin + '/proxy?ref=' + encodeURIComponent(usedRef) + '&url=';
+  var proxyBase = origin + '/proxy?ref=' + encodeURIComponent(usedRef) +
+    (xvsParam ? '&xvs=' + encodeURIComponent(xvsParam) : '') + '&url=';
 
   if (isM3u8) {
     var text = new TextDecoder().decode(buf);
@@ -3371,6 +3379,8 @@ async function resolveVimeosEmbed(embedUrl, origin) {
   if (!html) throw new Error('No se pudo cargar el embed vimeos');
 
   // Vimeos nuevo (2026): challenge POST (pg_challenge / pg_credential) antes del player
+  // El CDN exige header X-XVS-Playback = pg_credential (sin él → 403)
+  var xvsPlayback = '';
   if (html && /pg_challenge|pg_credential|name=["']op["']\s+value=["']embed["']/i.test(html)) {
     try {
       var formData = {};
@@ -3382,6 +3392,7 @@ async function resolveVimeosEmbed(embedUrl, origin) {
         var vl = tag.match(/value=["']([^"']*)["']/i);
         if (nm) formData[nm[1]] = vl ? vl[1] : '';
       }
+      if (formData.pg_credential) xvsPlayback = String(formData.pg_credential);
       if (formData.pg_challenge || formData.file_code || formData.pg_credential) {
         var actionUrl = embedUrl;
         var mAct = html.match(/<form[^>]*\baction=["']([^"']+)["']/i);
@@ -3470,32 +3481,50 @@ async function resolveVimeosEmbed(embedUrl, origin) {
         'Referer': tryRefs[tr],
         'Origin': (function () { try { return new URL(tryRefs[tr]).origin; } catch (e) { return 'https://vimeos.net'; } })()
       };
+      // Obligatorio: sin X-XVS-Playback el CDN responde 403
+      if (xvsPlayback) hTry['X-XVS-Playback'] = xvsPlayback;
       playlist = await fetchText(master, hTry, 12000);
       if (playlist && playlist.indexOf('#EXTM3U') !== -1) {
         variants = parseHlsVariants(playlist, master);
-        if (variants.length) usedReferer = tryRefs[tr];
+        if (variants.length || playlist.indexOf('#EXT-X-MEDIA') !== -1) usedReferer = tryRefs[tr];
+        if (variants.length) break;
       }
     } catch (ePl) { playlist = ''; }
   }
 
-  var selected = selectVariant(variants, 720);
-  // Preferir variante concreta (sin comas/urlset) — el proxy falla menos
-  var finalUrl = selected ? selected.url : master;
-  if ((!selected || !selected.url) && playlist && playlist.indexOf('#EXT') !== -1) {
-    // Si no hubo STREAM-INF, usar el master igual
-    finalUrl = master;
-  }
-  // Evitar devolver urlset con comas si hay alguna alternativa limpia en urls
-  if (finalUrl && (finalUrl.indexOf(',') !== -1 || finalUrl.indexOf('urlset') !== -1)) {
-    for (var ui = 0; ui < urls.length; ui++) {
-      if (urls[ui].indexOf('.m3u8') !== -1 && urls[ui].indexOf(',') === -1 && urls[ui].indexOf('urlset') === -1) {
-        finalUrl = urls[ui];
-        break;
+  // Audios / idiomas del master (EXT-X-MEDIA)
+  var audios = [];
+  if (playlist && playlist.indexOf('#EXT-X-MEDIA') !== -1) {
+    var reAud = /#EXT-X-MEDIA:([^\n]+)/gi;
+    var ma;
+    while ((ma = reAud.exec(playlist)) !== null) {
+      var line = ma[1] || '';
+      if (!/TYPE=AUDIO/i.test(line)) continue;
+      var nameA = (line.match(/NAME="([^"]+)"/i) || [])[1] || '';
+      var langA = (line.match(/LANGUAGE="([^"]+)"/i) || [])[1] || '';
+      var uriA = (line.match(/URI="([^"]+)"/i) || [])[1] || '';
+      if (uriA && uriA.indexOf('http') !== 0) {
+        try { uriA = new URL(uriA, master).toString(); } catch (eU) {}
       }
+      audios.push({ name: nameA, language: langA, url: uriA || null });
     }
   }
-  var quality = selected && selected.height ? selected.height + 'p' : null;
+
+  var selected = selectVariant(variants, 720);
+  // Mantener el MASTER: dentro van calidades + idiomas (no partir a una sola variante)
+  var finalUrl = master;
+  var quality = selected && selected.height ? selected.height + 'p' : (variants.length ? 'auto' : null);
   var resolution = selected && selected.height ? (selected.width + 'x' + selected.height) : null;
+  var qualities = [];
+  for (var qi = 0; qi < variants.length; qi++) {
+    var vv = variants[qi];
+    qualities.push({
+      quality: vv.height ? (vv.height + 'p') : 'auto',
+      resolution: vv.height ? (vv.width + 'x' + vv.height) : null,
+      bandwidth: vv.bandwidth || null,
+      url: vv.url
+    });
+  }
 
   var out = {
     success: true,
@@ -3508,15 +3537,26 @@ async function resolveVimeosEmbed(embedUrl, origin) {
     master: master,
     all_sources: urls,
     variants: variants,
+    qualities: qualities,
+    audios: audios,
     referer: usedReferer
   };
-  // Headers que debe enviar el cliente nativo (Roku / ExoPlayer) si usa url directa
-  out.headers = { 'Referer': 'https://vimeos.net/', 'Origin': 'https://vimeos.net' };
+  // Headers obligatorios para el cliente nativo / ffmpeg / proxy
+  out.headers = {
+    'Referer': 'https://vimeos.net/',
+    'Origin': 'https://vimeos.net'
+  };
+  if (xvsPlayback) {
+    out.headers['X-XVS-Playback'] = xvsPlayback;
+    out.xvs_playback = xvsPlayback;
+  }
   out.referer = 'https://vimeos.net/';
   if (origin) {
     var ref = 'https://vimeos.net/';
-    out.proxy_url = proxyUrlFor(origin, finalUrl, ref);
-    out.proxy_master = proxyUrlFor(origin, master, ref);
+    // Incluir xvs en la query del proxy para que handleProxy lo reenvíe
+    var proxyExtra = xvsPlayback ? ('&xvs=' + encodeURIComponent(xvsPlayback)) : '';
+    out.proxy_url = proxyUrlFor(origin, finalUrl, ref) + proxyExtra;
+    out.proxy_master = proxyUrlFor(origin, master, ref) + proxyExtra;
     // Con PROXY_BASE (Vercel) el proxy suele funcionar; sin él CF → 403
     out.proxy_base_set = !!__PROXY_BASE__;
     out.proxy_base_value = __PROXY_BASE__ ? String(__PROXY_BASE__).slice(0, 120) : null;
