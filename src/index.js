@@ -3370,6 +3370,57 @@ async function resolveVimeosEmbed(embedUrl, origin) {
   }
   if (!html) throw new Error('No se pudo cargar el embed vimeos');
 
+  // Vimeos nuevo (2026): challenge POST (pg_challenge / pg_credential) antes del player
+  if (html && /pg_challenge|pg_credential|name=["']op["']\s+value=["']embed["']/i.test(html)) {
+    try {
+      var formData = {};
+      var reIn = /<input[^>]*>/gi;
+      var im;
+      while ((im = reIn.exec(html)) !== null) {
+        var tag = im[0];
+        var nm = tag.match(/name=["']([^"']+)["']/i);
+        var vl = tag.match(/value=["']([^"']*)["']/i);
+        if (nm) formData[nm[1]] = vl ? vl[1] : '';
+      }
+      if (formData.pg_challenge || formData.file_code || formData.pg_credential) {
+        var actionUrl = embedUrl;
+        var mAct = html.match(/<form[^>]*\baction=["']([^"']+)["']/i);
+        if (mAct) {
+          try { actionUrl = new URL(mAct[1], embedUrl).toString(); } catch (eA) {}
+        }
+        var bodyParts = [];
+        for (var fk in formData) {
+          if (Object.prototype.hasOwnProperty.call(formData, fk)) {
+            bodyParts.push(encodeURIComponent(fk) + '=' + encodeURIComponent(String(formData[fk])));
+          }
+        }
+        var postRes = await fetch(actionUrl, {
+          method: 'POST',
+          headers: {
+            'User-Agent': (typeof HEADERS !== 'undefined' && HEADERS['User-Agent'])
+              ? HEADERS['User-Agent']
+              : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+            'Referer': embedUrl,
+            'Origin': 'https://vimeos.net',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'es-ES,es;q=0.9,en;q=0.8'
+          },
+          body: bodyParts.join('&'),
+          redirect: 'follow'
+        });
+        if (postRes && postRes.ok) {
+          var htmlPost = await postRes.text();
+          if (htmlPost && (htmlPost.indexOf('m3u8') !== -1 || htmlPost.length > 3000 || /jwplayer|eval\s*\(|p,a,c,k,e,d/i.test(htmlPost))) {
+            html = htmlPost;
+          }
+        }
+      }
+    } catch (eCh) {
+      /* si el challenge falla, seguir con el HTML del GET por si acaso */
+    }
+  }
+
   var urls = [];
   // Formato videoapi / pelisplustv: window.VIDAPI_CF_STREAM_RESPONSE
   var mCf = html.match(/VIDAPI_CF_STREAM_RESPONSE\s*=\s*(\{[\s\S]*?\});/);
