@@ -3260,16 +3260,23 @@ function extractDirectFromHtml(html) {
 
 /** Resolver Vimeos → respuesta uniforme */
 async function resolveVimeosEmbed(embedUrl, origin) {
-  var cacheKey = 'vimeos:' + embedUrl;
+  // v3: X-XVS-Playback + qualities/audios del master
+  var cacheKey = 'vimeos:v3:' + embedUrl;
   var cached = cacheGet(cacheKey);
+  // No devolver cache incompleto (sin qualities cuando el master existe)
+  if (cached && cached.master && !(cached.qualities && cached.qualities.length) && !(cached.audios && cached.audios.length)) {
+    cached = null;
+  }
   if (cached) {
     cached = Object.assign({}, cached);
     var refC = 'https://vimeos.net/';
     var uC = cached.url || cached.master;
     var mC = cached.master || cached.url;
     if (origin && uC) {
-      cached.proxy_url = proxyUrlFor(origin, uC, refC);
-      if (mC) cached.proxy_master = proxyUrlFor(origin, mC, refC);
+      var xvsC = cached.xvs_playback || (cached.headers && cached.headers['X-XVS-Playback']) || '';
+      var extraC = xvsC ? ('&xvs=' + encodeURIComponent(xvsC)) : '';
+      cached.proxy_url = proxyUrlFor(origin, uC, refC) + extraC;
+      if (mC) cached.proxy_master = proxyUrlFor(origin, mC, refC) + extraC;
       if (__PROXY_BASE__) {
         cached.play_url = cached.proxy_url;
         cached.proxy_may_fail = false;
@@ -3490,6 +3497,25 @@ async function resolveVimeosEmbed(embedUrl, origin) {
         if (variants.length) break;
       }
     } catch (ePl) { playlist = ''; }
+  }
+
+  // Si CF bloquea el CDN aunque haya X-XVS-Playback, intentar vía PROXY_BASE
+  if ((!playlist || playlist.indexOf('#EXTM3U') === -1) && master && xvsPlayback && __PROXY_BASE__) {
+    try {
+      var viaProxy = proxyUrlFor(String(__PROXY_BASE__).replace(/\/$/, '') || origin, master, 'https://vimeos.net/') +
+        '&xvs=' + encodeURIComponent(xvsPlayback);
+      // proxyUrlFor ya antepone base; si base es PROXY_BASE ok
+      viaProxy = String(__PROXY_BASE__).replace(/\/$/, '') + '/proxy?url=' + encodeURIComponent(master) +
+        '&ref=' + encodeURIComponent('https://vimeos.net/') +
+        '&xvs=' + encodeURIComponent(xvsPlayback);
+      playlist = await fetchText(viaProxy, {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'Accept': '*/*'
+      }, 20000);
+      if (playlist && playlist.indexOf('#EXTM3U') !== -1) {
+        variants = parseHlsVariants(playlist, master);
+      }
+    } catch (ePx) { /* ignore */ }
   }
 
   // Audios / idiomas del master (EXT-X-MEDIA)
