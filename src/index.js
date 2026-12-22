@@ -4656,6 +4656,40 @@ async function buildProviderRichResponse(embedUrl, origin, forceProvider) {
     }
   }
 
+    // Agregar master con audio como opción adicional SOLO para Morencius
+  var isMorencius = /^(morencius|moricios|vidhigh|vidhide)$/i.test(
+    String(base.provider || provider || '')
+  );
+
+  if (isMorencius) {
+    var audioMaster = base.master || null;
+
+    if (!audioMaster) {
+      for (var am = 0; am < hlsList.length; am++) {
+        if (/master\.txt(\?|$)/i.test(String(hlsList[am]))) {
+          audioMaster = hlsList[am];
+          break;
+        }
+      }
+    }
+
+    if (audioMaster && /master\.txt(\?|$)/i.test(String(audioMaster))) {
+      var alreadyAdded = qualities.some(function (item) {
+        return item.url === audioMaster;
+      });
+
+      if (!alreadyAdded) {
+        qualities.push({
+          quality: 'Auto (con audio)',
+          resolution: null,
+          bandwidth: null,
+          url: audioMaster,
+          proxy_url: proxyUrlFor(origin, audioMaster, referer)
+        });
+      }
+    }
+  }
+  
   var best = qualities.length ? qualities[qualities.length - 1] : null;
   for (var q = 0; q < qualities.length; q++) {
     if (String(qualities[q].quality).indexOf('720') !== -1) { best = qualities[q]; break; }
