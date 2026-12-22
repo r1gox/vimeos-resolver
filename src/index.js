@@ -562,7 +562,6 @@ var REPRODUCTORES_PERMITIDOS = [
   'streamwish', 'flaswish', 'strwish', 'ahvsh', 'streamhg',
   'voe.',
   'vidhide', 'streamhide', 'filelions', 'earnvids', 'smoothpre',
-  'morencius', 'moricios', 'dramiyos', 'vidhigh',
 
   // Resolve extra que ya tienes
   'vimeos.net', 'player.vimeos',
@@ -757,7 +756,6 @@ async function handleRequest(request, env) {
         uso: {
           streamwish: origin + '/wish/streamurl?url=https://streamwish.to/e/XXXX',
           vidhide: origin + '/vidhide/streamurl?url=https://vidhidepro.com/v/XXXX',
-          morencius: origin + '/morencius/streamurl?url=https://morencius.com/embed/XXXX',
           voe: origin + '/voe/streamurl?url=https://voe.sx/e/XXXX',
           goodstream: origin + '/goodstream/streamurl?url=https://goodstream.one/embed-XXXX.html',
           streamtape: origin + '/streamtape/streamurl?url=https://streamtape.com/e/XXXX',
@@ -828,14 +826,12 @@ async function handleRequest(request, env) {
         resolve_vimeos: origin + '/resolve/vimeos?url={embed}&proxy=1',
         resolve_streamwish: origin + '/resolve/streamwish?url={embed}&proxy=1',
         resolve_vidhide: origin + '/resolve/vidhide?url={embed}&proxy=1',
-        resolve_morencius: origin + '/resolve/morencius?url={embed}&proxy=1',
         resolve_voe: origin + '/resolve/voe?url={embed}&proxy=1',
         resolve_goodstream: origin + '/resolve/goodstream?url={embed}&proxy=1',
         resolve_auto: origin + '/resolve?url={embed}&proxy=1',
         proxy_hls: origin + '/proxy?url={m3u8}',
         streamwish_streamurl: origin + '/wish/streamurl?url={embed_streamwish}',
         vidhide_streamurl: origin + '/vidhide/streamurl?url={embed}',
-        morencius_streamurl: origin + '/morencius/streamurl?url=https://morencius.com/embed/XXXX',
         voe_streamurl: origin + '/voe/streamurl?url={embed}',
         goodstream_streamurl: origin + '/goodstream/streamurl?url={embed}',
         futbollibre_canales: origin + '/7/canales',
@@ -3810,11 +3806,7 @@ async function resolveMorenciusVidhigh(embedUrl, origin) {
   var res = await fetchWithTimeout(embedUrl, { headers: headersNav, redirect: 'follow' }, 15000);
   var finalUrl = res.url || embedUrl;
   var html = await res.text();
-  if (!res.ok && res.status !== 403) {
-    // seguir aunque 403 a veces; si hay Location ya se siguió
-  }
 
-  // slug del player final: https://vidhigh-player.com/VSo1f1oTMcU
   var host = 'vidhigh-player.com';
   var slug = '';
   try {
@@ -3823,7 +3815,6 @@ async function resolveMorenciusVidhigh(embedUrl, origin) {
     slug = uFinal.pathname.replace(/^\/+|\/+$/g, '').split('/')[0];
   } catch (e0) {}
   if (!slug || /embed/i.test(slug)) {
-    // intentar extraer de HTML / scripts
     var mSlug = String(html || '').match(/vidhigh-(?:player|embed|stream)\.com\/([A-Za-z0-9_-]{6,})/i);
     if (mSlug) {
       slug = mSlug[1];
@@ -3831,7 +3822,6 @@ async function resolveMorenciusVidhigh(embedUrl, origin) {
     }
   }
   if (!slug) {
-    // fallback: id del embed original
     slug = extractIdGeneric(embedUrl, [
       /\/embed\/([A-Za-z0-9_-]+)/i,
       /\/(?:e|v|f)\/([A-Za-z0-9_-]+)/i,
@@ -3840,7 +3830,6 @@ async function resolveMorenciusVidhigh(embedUrl, origin) {
   }
   if (!slug) throw new Error('Morencius/VidHigh: no se obtuvo slug del player');
 
-  // Preferir hosts del __PRV_AH si aparecen
   var hostsTry = [host, 'vidhigh-player.com', 'vidhigh-embed.com', 'vidhigh-stream.com'];
   var mAh = String(html || '').match(/__PRV_AH\s*=\s*(\{[\s\S]*?\})\s*;/);
   if (mAh) {
@@ -3853,7 +3842,6 @@ async function resolveMorenciusVidhigh(embedUrl, origin) {
       }
     } catch (eAh) {}
   }
-  // unique
   var seenH = Object.create(null);
   hostsTry = hostsTry.filter(function (h) {
     if (!h || seenH[h]) return false;
@@ -3867,7 +3855,6 @@ async function resolveMorenciusVidhigh(embedUrl, origin) {
   for (var hi2 = 0; hi2 < hostsTry.length; hi2++) {
     usedHost = hostsTry[hi2];
     try {
-      // calentar página del player (cookies / same-origin)
       try {
         await fetchWithTimeout('https://' + usedHost + '/' + slug, {
           headers: Object.assign({}, headersNav, {
@@ -3919,7 +3906,6 @@ async function resolveMorenciusVidhigh(embedUrl, origin) {
   });
   if (!urls.length) throw new Error('Morencius/VidHigh: tracking OK pero sin URLs');
 
-  // Preferir hls CDN externo, luego tiktok del propio host
   function scoreMh(u) {
     var s = 0;
     var su = String(u);
@@ -3964,17 +3950,19 @@ async function resolveVidhideEmbed(embedUrl, origin) {
     return await resolveMorenciusVidhigh(embedUrl, origin);
   }
 
-  // Vidhide clásico (packer)
+  // Vidhide clásico (packer) — sin mirrors morencius (fallan 530)
+  var mirrorsClassic = VIDHIDE_MIRRORS.filter(function (h) {
+    return !/morencius|moricios|dramiyos|vidhigh/i.test(h);
+  });
   var got;
   try {
     got = await fetchEmbedHtmlCandidates(
       embedUrl,
-      VIDHIDE_MIRRORS.filter(function (h) { return !/morencius|moricios|dramiyos|vidhigh/i.test(h); }),
+      mirrorsClassic,
       ['/v/{id}', '/f/{id}', '/e/{id}', '/embed/{id}', '/embed-{id}.html'],
       'https://vidhidepro.com/'
     );
   } catch (eFetch) {
-    // último intento: URL original
     try {
       var res0 = await fetchWithTimeout(embedUrl, {
         headers: {
@@ -4504,9 +4492,7 @@ function detectarProviderPorServidor(servidor) {
   if (s.indexOf('vimeos') !== -1) return 'vimeos';
   if (s.indexOf('streamwish') !== -1 || s.indexOf('wish') !== -1) return 'streamwish';
   if (s.indexOf('vidhide') !== -1 || s.indexOf('filelions') !== -1 ||
-      s.indexOf('callistanise') !== -1 || s.indexOf('lulu') !== -1 ||
-      s.indexOf('morencius') !== -1 || s.indexOf('moricios') !== -1 ||
-      s.indexOf('dramiyos') !== -1 || s.indexOf('vidhigh') !== -1) return 'vidhide';
+      s.indexOf('callistanise') !== -1 || s.indexOf('lulu') !== -1) return 'vidhide';
   if (s.indexOf('voe') !== -1) return 'voe';
   if (s.indexOf('goodstream') !== -1) return 'goodstream';
   if (s.indexOf('uqload') !== -1) return 'uqload';
@@ -6312,10 +6298,15 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
             if (tituloCandidato === tituloNormalizado) {
               puntaje += 100;
             } else if (
+              tituloCandidato.indexOf(tituloNormalizado) === 0 ||
+              tituloNormalizado.indexOf(tituloCandidato) === 0
+            ) {
+              puntaje += 50;
+            } else if (
               tituloCandidato.indexOf(tituloNormalizado) !== -1 ||
               tituloNormalizado.indexOf(tituloCandidato) !== -1
             ) {
-              puntaje += 55;
+              puntaje += 25; // parcial débil
             } else {
               continue;
             }
@@ -6325,9 +6316,17 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
               if (yearBusqueda === yearCandidato) {
                 puntaje += 100;
               } else {
-                puntaje -= 80;
+                puntaje -= 120;
               }
             }
+
+            if (/world premiere|special look|mesa redonda|cast roundtable/i.test(String(candidato.title || candidato.name || ''))) {
+              puntaje -= 150;
+            }
+            var vc = Number(candidato.vote_count || 0);
+            if (vc >= 100) puntaje += 15;
+            else if (vc >= 20) puntaje += 8;
+            else if (vc > 0 && vc < 10) puntaje -= 10;
 
             if (candidato.poster_path) puntaje += 5;
             if (candidato.overview) puntaje += 2;
@@ -6338,8 +6337,8 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
             }
           }
 
-          // Aceptar solo resultados con coincidencia suficiente.
-          if (mejorResultado && mejorPuntaje >= 80) {
+          // Solo match fuerte: exacto+año o muy alta similitud
+          if (mejorResultado && mejorPuntaje >= 120) {
             tmdbId = mejorResultado.id;
             mediaType = tipoBuscar;
           }
@@ -6349,28 +6348,111 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
 
     // Si IMDb y la búsqueda por título no encontraron nada, salir.
     if (!tmdbId) return detalle;
-    detalle.tmdb_id = detalle.tmdb_id || tmdbId;
 
     var data = await tmdbJson(mediaType + '/' + encodeURIComponent(String(tmdbId)), 'language=es-ES');
     // Si el ID venía de la fuente pero el tipo no coincide, probar el tipo contrario.
-    if (!data || (!data.poster_path && !data.backdrop_path)) {
+    if (!data || (!data.poster_path && !data.backdrop_path && !data.title && !data.name)) {
       var alternateType = mediaType === 'tv' ? 'movie' : 'tv';
       var alternate = await tmdbJson(alternateType + '/' + encodeURIComponent(String(tmdbId)), 'language=es-ES');
-      if (alternate && (alternate.poster_path || alternate.backdrop_path)) {
+      if (alternate && (alternate.poster_path || alternate.backdrop_path || alternate.title || alternate.name)) {
         data = alternate;
         mediaType = alternateType;
       }
     }
+    if (!data) return detalle;
+
+    // Validar que el ID TMDB corresponde al título/año del detalle (evita portada ajena)
+    try {
+      var tituloDet = normalizarTituloKey(
+        String(detalle.titulo || detalle.title || '')
+          .replace(/\(\d{4}\)/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      var tituloTmdb = normalizarTituloKey(data.title || data.name || '');
+      var origTmdb = normalizarTituloKey(data.original_title || data.original_name || '');
+      var yearDet = detalle.year ? String(detalle.year).match(/(19|20)\d{2}/) : null;
+      yearDet = yearDet ? yearDet[0] : null;
+      var yearTmdb = String(data.release_date || data.first_air_date || '').slice(0, 4);
+      var okTitle =
+        !tituloDet ||
+        tituloDet === tituloTmdb ||
+        tituloDet === origTmdb ||
+        (tituloTmdb && (tituloDet.indexOf(tituloTmdb) === 0 || tituloTmdb.indexOf(tituloDet) === 0)) ||
+        (origTmdb && (tituloDet.indexOf(origTmdb) === 0 || origTmdb.indexOf(tituloDet) === 0));
+      // tokens compartidos (mín. 2 palabras significativas)
+      if (!okTitle && tituloDet && (tituloTmdb || origTmdb)) {
+        var tokA = tituloDet.split(' ').filter(function (w) { return w.length > 2; });
+        var tokB = (tituloTmdb + ' ' + origTmdb).split(' ').filter(function (w) { return w.length > 2; });
+        var shared = 0;
+        for (var si = 0; si < tokA.length; si++) if (tokB.indexOf(tokA[si]) !== -1) shared++;
+        okTitle = shared >= Math.min(2, tokA.length) && shared >= Math.ceil(tokA.length * 0.6);
+      }
+      var okYear = !yearDet || !yearTmdb || yearDet === yearTmdb;
+      if (!okTitle || !okYear) {
+        // ID de fuente incorrecto → no pintar imágenes de otra obra
+        tmdbId = null;
+        data = null;
+      }
+    } catch (eVal) {}
+
+    // Si el ID era inválido, reintentar búsqueda por título limpio
+    if (!data || !tmdbId) {
+      var tituloBusqueda2 = String(detalle.titulo || detalle.title || '')
+        .replace(/\(\d{4}\)/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      var tituloOrig2 = String(detalle.titulo_original || '').replace(/\(\d{4}\)/g, '').trim();
+      var yearB2 = yearDet || (detalle.year ? String(detalle.year).match(/(19|20)\d{2}/) : null);
+      yearB2 = yearB2 ? (Array.isArray(yearB2) ? yearB2[0] : yearB2) : null;
+      var queries2 = [];
+      if (tituloBusqueda2) queries2.push(tituloBusqueda2);
+      if (tituloOrig2 && queries2.indexOf(tituloOrig2) === -1) queries2.push(tituloOrig2);
+      // Preferir inglés si el título ES es "Vengadores: ..."
+      if (/vengadores/i.test(tituloBusqueda2)) {
+        queries2.unshift(tituloBusqueda2.replace(/vengadores/ig, 'Avengers'));
+      }
+      for (var q2i = 0; q2i < queries2.length && !tmdbId; q2i++) {
+        var q2 = queries2[q2i];
+        var params2 = 'language=es-ES&query=' + encodeURIComponent(q2);
+        if (yearB2) params2 += '&year=' + encodeURIComponent(yearB2);
+        var res2 = await tmdbJson(mediaType === 'tv' ? 'search/tv' : 'search/movie', params2);
+        var lista2 = (res2 && res2.results) || [];
+        var best2 = null;
+        var sc2 = -999;
+        var qn2 = normalizarTituloKey(q2);
+        for (var r2i = 0; r2i < lista2.length; r2i++) {
+          var c2 = lista2[r2i] || {};
+          var ct2 = normalizarTituloKey(c2.title || c2.name || '');
+          var co2 = normalizarTituloKey(c2.original_title || c2.original_name || '');
+          var cy2 = String(c2.release_date || c2.first_air_date || '').slice(0, 4);
+          var s2 = 0;
+          if (ct2 === qn2 || co2 === qn2) s2 += 200;
+          else if (ct2.indexOf(qn2) !== -1 || qn2.indexOf(ct2) !== -1) s2 += 40;
+          else continue;
+          if (yearB2 && cy2) s2 += (yearB2 === cy2 ? 100 : -120);
+          if (/world premiere|special look|mesa redonda/i.test(String(c2.title || c2.name || ''))) s2 -= 150;
+          s2 += Math.min(20, Math.floor(Number(c2.vote_count || 0) / 50));
+          if (s2 > sc2) { sc2 = s2; best2 = c2; }
+        }
+        if (best2 && sc2 >= 150) {
+          tmdbId = best2.id;
+          data = await tmdbJson(mediaType + '/' + encodeURIComponent(String(tmdbId)), 'language=es-ES');
+        }
+      }
+      if (!data || !tmdbId) return detalle;
+    }
+
+    detalle.tmdb_id = tmdbId;
 
     var poster = tmdbImage(data && data.poster_path, 'w500');
     var backdrop = tmdbImage(data && data.backdrop_path, 'w1280');
     var images = null;
-    if (!poster || !backdrop || !detalle.logo) {
-      images = await tmdbJson(
-        mediaType + '/' + encodeURIComponent(String(tmdbId)) + '/images',
-        'include_image_language=es,null,en'
-      );
-    }
+    // Siempre pedir imágenes para logo ES/EN correcto
+    images = await tmdbJson(
+      mediaType + '/' + encodeURIComponent(String(tmdbId)) + '/images',
+      'include_image_language=es,null,en'
+    );
     if (images) {
       if (!poster && Array.isArray(images.posters)) {
         for (var pi = 0; pi < images.posters.length; pi++) {
@@ -6384,19 +6466,62 @@ async function completarImagenesDetalleConTmdb(detalle, tipoHint) {
           if (backdrop) break;
         }
       }
-      if (!detalle.logo && Array.isArray(images.logos)) {
-        for (var li = 0; li < images.logos.length; li++) {
-          var logo = tmdbImage(images.logos[li] && images.logos[li].file_path, 'w500');
-          if (logo) { detalle.logo = logo; break; }
+      // Logo: preferir español, luego en, luego null
+      if (Array.isArray(images.logos) && images.logos.length) {
+        var logoPick = null;
+        var orderLang = ['es', 'en', null];
+        for (var oli = 0; oli < orderLang.length && !logoPick; oli++) {
+          var wantLang = orderLang[oli];
+          for (var li = 0; li < images.logos.length; li++) {
+            var lg = images.logos[li];
+            if (!lg || !lg.file_path) continue;
+            var lang = lg.iso_639_1 == null ? null : lg.iso_639_1;
+            if (wantLang === null ? (lang == null || lang === '') : lang === wantLang) {
+              logoPick = tmdbImage(lg.file_path, 'w500');
+              if (logoPick) break;
+            }
+          }
         }
+        if (!logoPick) {
+          logoPick = tmdbImage(images.logos[0].file_path, 'w500');
+        }
+        if (logoPick) detalle.logo = logoPick;
       }
     }
+    // Imágenes oficiales TMDB: siempre sobreescribir si el match es válido
     if (poster) {
       detalle.portada_tmdb = poster;
-      detalle.portada_imdb = poster;
       detalle.portada = poster;
+      detalle.poster_source = 'tmdb';
+      // NO meter TMDB en portada_imdb
+      if (detalle.portada_imdb && /image\.tmdb\.org/i.test(String(detalle.portada_imdb))) {
+        delete detalle.portada_imdb;
+      }
     }
-    if (backdrop) detalle.backdrop = backdrop;
+    if (backdrop) {
+      detalle.backdrop = backdrop;
+      detalle.backdrop_tmdb = backdrop;
+    }
+    // Rellenar overview/fecha solo si faltan o son basura
+    if (data.overview && (!detalle.descripcion || String(detalle.descripcion).length < 40)) {
+      detalle.descripcion = data.overview;
+    }
+    if (data.release_date || data.first_air_date) {
+      var rel = data.release_date || data.first_air_date;
+      if (!detalle.fecha_estreno) detalle.fecha_estreno = rel;
+      if (!detalle.year) detalle.year = String(rel).slice(0, 4);
+    }
+    if (data.vote_average != null && (detalle.rating == null || detalle.rating_source === 'fuente')) {
+      // no pisar IMDb real; solo si no hay rating
+      if (detalle.rating == null && detalle.calificacion == null) {
+        detalle.rating = data.vote_average;
+        detalle.calificacion = data.vote_average;
+        detalle.rating_source = 'tmdb';
+      }
+    }
+    if (data.original_title || data.original_name) {
+      detalle.titulo_original = data.original_title || data.original_name;
+    }
   } catch (e) {
     // Si TMDB falla, no sustituir las imágenes por MetaHub ni por WebP.
   }
@@ -7969,8 +8094,8 @@ async function buscarMetaTmdbApi(titulo, tipoHint, yearHint, opts) {
           }
 
           if (yWanted && candidateYear) {
-            if (yWanted === candidateYear) score += 50;
-            else score -= 40;
+            if (yWanted === candidateYear) score += 80;
+            else score -= 120; // año distinto → casi seguro otra obra
           } else if (!yWanted && candidateYear) {
             score += 3;
           }
@@ -7979,7 +8104,20 @@ async function buscarMetaTmdbApi(titulo, tipoHint, yearHint, opts) {
           if (!isTv && r.title) score += 8;
           if (r.poster_path) score += 5;
           if (r.overview) score += 3;
-          if (r.vote_count) score += Math.min(5, Number(r.vote_count) > 100 ? 5 : 1);
+          // Popularidad: evita fan-films / "World Premiere" / mesa redonda
+          var votes = Number(r.vote_count || 0);
+          var pop = Number(r.popularity || 0);
+          if (votes >= 500) score += 25;
+          else if (votes >= 100) score += 15;
+          else if (votes >= 20) score += 8;
+          else if (votes > 0 && votes < 10) score -= 15;
+          if (pop >= 50) score += 10;
+          else if (pop >= 15) score += 5;
+          // Títulos basura de material promocional
+          var rawTitle = String(r.title || r.name || '');
+          if (/world premiere|special look|mesa redonda|cast roundtable|behind the scenes/i.test(rawTitle)) {
+            score -= 150;
+          }
 
           if (score > bestScore) {
             bestScore = score;
@@ -7988,14 +8126,14 @@ async function buscarMetaTmdbApi(titulo, tipoHint, yearHint, opts) {
           }
         }
         // Match fuerte → salir
-        if (bestScore >= 150) break;
+        if (bestScore >= 180) break;
       } catch (eTry) { /* next */ }
     }
-    if (bestScore >= 150) break;
+    if (bestScore >= 180) break;
   }
 
-  // Umbral más bajo que el original (45 → 35) para cubrir más títulos
-  if (!best || bestScore < 35) return null;
+  // Exigir match real (exacto o casi) para no pintar imágenes de otra película
+  if (!best || bestScore < 100) return null;
 
   var title = best.title || best.name || String(titulo || '');
   var overview = best.overview || null;
