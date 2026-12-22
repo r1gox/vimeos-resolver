@@ -4661,8 +4661,18 @@ async function buildProviderRichResponse(embedUrl, origin, forceProvider) {
     if (String(qualities[q].quality).indexOf('720') !== -1) { best = qualities[q]; break; }
   }
 
-  var playTarget = best ? best.url : activeMaster;
-  var playProxy = best ? best.proxy_url : (activeMaster ? proxyUrlFor(origin, activeMaster, referer) : null);
+//  var playTarget = best ? best.url : activeMaster;
+ // var playProxy = best ? best.proxy_url : (activeMaster ? proxyUrlFor(origin, activeMaster, referer) : null);
+  var isMorencius = /^(morencius|moricios)$/i.test(
+  String(base.provider || provider || '')
+  );
+  var playTarget = isMorencius
+    ? activeMaster
+    : (best ? best.url : activeMaster);
+  var playProxy = isMorencius
+    ? (activeMaster ? proxyUrlFor(origin, activeMaster, referer) : null)
+    : (best ? best.proxy_url : (activeMaster ? proxyUrlFor(origin, activeMaster, referer) : null));
+  
   return {
     success: true,
     provider: base.provider || provider,
