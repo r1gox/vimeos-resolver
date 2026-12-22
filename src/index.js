@@ -562,6 +562,7 @@ var REPRODUCTORES_PERMITIDOS = [
   'streamwish', 'flaswish', 'strwish', 'ahvsh', 'streamhg',
   'voe.',
   'vidhide', 'streamhide', 'filelions', 'earnvids', 'smoothpre',
+  'morencius', 'moricios', 'dramiyos', 'vidhigh',
 
   // Resolve extra que ya tienes
   'vimeos.net', 'player.vimeos',
@@ -705,12 +706,13 @@ async function handleRequest(request, env) {
     try {
       var resolved;
       // Soporta vimeos, streamwish, vidhide, voe, goodstream (auto-detect)
-      var supported = ['vimeos', 'streamwish', 'vidhide', 'voe', 'goodstream'];
+      var supported = ['vimeos', 'streamwish', 'vidhide', 'morencius', 'voe', 'goodstream', 'streamtape', 'yourupload', 'mp4upload', 'ryderjet', 'uqload'];
       if (!provider || supported.indexOf(provider) === -1) {
         provider = detectarProviderEmbedFull(resolveUrl) || detectarProviderEmbed(resolveUrl) || 'vimeos';
       }
-      if (supported.indexOf(provider) === -1) {
-        return json({ success: false, error: 'Provider no soportado: ' + provider + ' (usa vimeos|streamwish|vidhide|voe|goodstream)' }, 400);
+      if (provider === 'morencius' || provider === 'moricios' || provider === 'vidhigh') provider = 'vidhide';
+      if (supported.indexOf(provider) === -1 && provider !== 'vidhide') {
+        return json({ success: false, error: 'Provider no soportado: ' + provider + ' (usa vimeos|streamwish|vidhide|morencius|voe|goodstream)' }, 400);
       }
       resolved = await resolveByProvider(resolveUrl, provider, wantProxy ? origin : null);
       // Si pidieron proxy=1 y aún no hay proxy_url
@@ -735,6 +737,9 @@ async function handleRequest(request, env) {
   if (
     (parts[0] === 'wish' && parts[1] === 'streamurl') ||
     (parts[0] === 'vidhide' && parts[1] === 'streamurl') ||
+    (parts[0] === 'morencius' && parts[1] === 'streamurl') ||
+    (parts[0] === 'moricios' && parts[1] === 'streamurl') ||
+    (parts[0] === 'vidhigh' && parts[1] === 'streamurl') ||
     (parts[0] === 'voe' && parts[1] === 'streamurl') ||
     (parts[0] === 'goodstream' && parts[1] === 'streamurl') ||
     (parts[0] === 'streamtape' && parts[1] === 'streamurl') ||
@@ -752,6 +757,7 @@ async function handleRequest(request, env) {
         uso: {
           streamwish: origin + '/wish/streamurl?url=https://streamwish.to/e/XXXX',
           vidhide: origin + '/vidhide/streamurl?url=https://vidhidepro.com/v/XXXX',
+          morencius: origin + '/morencius/streamurl?url=https://morencius.com/embed/XXXX',
           voe: origin + '/voe/streamurl?url=https://voe.sx/e/XXXX',
           goodstream: origin + '/goodstream/streamurl?url=https://goodstream.one/embed-XXXX.html',
           streamtape: origin + '/streamtape/streamurl?url=https://streamtape.com/e/XXXX',
@@ -767,6 +773,7 @@ async function handleRequest(request, env) {
     var forceProv = '';
     if (parts[0] === 'wish') forceProv = 'streamwish';
     else if (parts[0] === 'vidhide') forceProv = 'vidhide';
+    else if (parts[0] === 'morencius' || parts[0] === 'moricios' || parts[0] === 'vidhigh') forceProv = 'vidhide';
     else if (parts[0] === 'voe') forceProv = 'voe';
     else if (parts[0] === 'goodstream') forceProv = 'goodstream';
     else if (parts[0] === 'streamtape') forceProv = 'streamtape';
@@ -821,12 +828,14 @@ async function handleRequest(request, env) {
         resolve_vimeos: origin + '/resolve/vimeos?url={embed}&proxy=1',
         resolve_streamwish: origin + '/resolve/streamwish?url={embed}&proxy=1',
         resolve_vidhide: origin + '/resolve/vidhide?url={embed}&proxy=1',
+        resolve_morencius: origin + '/resolve/morencius?url={embed}&proxy=1',
         resolve_voe: origin + '/resolve/voe?url={embed}&proxy=1',
         resolve_goodstream: origin + '/resolve/goodstream?url={embed}&proxy=1',
         resolve_auto: origin + '/resolve?url={embed}&proxy=1',
         proxy_hls: origin + '/proxy?url={m3u8}',
         streamwish_streamurl: origin + '/wish/streamurl?url={embed_streamwish}',
         vidhide_streamurl: origin + '/vidhide/streamurl?url={embed}',
+        morencius_streamurl: origin + '/morencius/streamurl?url=https://morencius.com/embed/XXXX',
         voe_streamurl: origin + '/voe/streamurl?url={embed}',
         goodstream_streamurl: origin + '/goodstream/streamurl?url={embed}',
         futbollibre_canales: origin + '/7/canales',
@@ -2665,8 +2674,10 @@ var STREAMWISH_MIRRORS = [
 ];
 
 var VIDHIDE_MIRRORS = [
+  'morencius.com', 'moricios.com', 'dramiyos.com',
+  'vidhigh-player.com', 'vidhigh-embed.com', 'vidhigh-stream.com',
   'vidhidepro.com', 'vidhide.com', 'vidhidepre.com', 'earnvids.com',
-  'callistanise.com', 'smoothpre.com', 'filelions.com'
+  'callistanise.com', 'smoothpre.com', 'filelions.com', 'vidhideplus.com'
 ];
 
 var VOE_MIRRORS = [
@@ -3732,13 +3743,257 @@ async function resolveStreamwishEmbed(embedUrl, origin) {
   return out;
 }
 
+/** AES helpers for VidHigh / Morencius tracking API (same crypto as player JS). */
+function vidhighHexFromCodePoints(chars) {
+  var e = '';
+  for (var i = 0; i < chars.length; i++) {
+    e += chars[i].codePointAt(0).toString(16);
+  }
+  return e;
+}
+function vidhighGenerateKey() {
+  var keyChars = ['𝕊', '𝔼', '𝕮', '𝚁', '𝔼', '𝚃', '𝓚', '𝓔', '𝓨', '𝟙', '𝟚', '𝟛'];
+  var e = vidhighHexFromCodePoints(keyChars);
+  var day = Math.floor(Date.now() / 864e5);
+  e += day.toString(16);
+  return e.slice(0, 32).padEnd(32, '0');
+}
+function vidhighGenerateIV(host) {
+  var saltChars = ['🔐', '🗝️', '🔑', '🚪', '🛡️', '⚡'];
+  var n = vidhighHexFromCodePoints(saltChars);
+  if (host) {
+    var bytes = new TextEncoder().encode(String(host));
+    for (var i = 0; i < bytes.length; i++) {
+      n += bytes[i].toString(16).padStart(2, '0');
+    }
+  }
+  return n.length > 32 ? n.slice(0, 32) : n.padEnd(32, '0');
+}
+function vidhighHexToBytes(hex) {
+  var out = new Uint8Array(hex.length / 2);
+  for (var i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return out;
+}
+function vidhighBytesToHex(buf) {
+  var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  var s = '';
+  for (var i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, '0');
+  return s;
+}
+async function vidhighAesEncrypt(text, host) {
+  var keyHex = vidhighGenerateKey();
+  var ivHex = vidhighGenerateIV(host);
+  var key = await crypto.subtle.importKey('raw', vidhighHexToBytes(keyHex), { name: 'AES-CBC' }, false, ['encrypt']);
+  var ct = await crypto.subtle.encrypt({ name: 'AES-CBC', iv: vidhighHexToBytes(ivHex) }, key, new TextEncoder().encode(text));
+  return vidhighBytesToHex(ct);
+}
+async function vidhighAesDecrypt(hexCt, host) {
+  var keyHex = vidhighGenerateKey();
+  var ivHex = vidhighGenerateIV(host);
+  var key = await crypto.subtle.importKey('raw', vidhighHexToBytes(keyHex), { name: 'AES-CBC' }, false, ['decrypt']);
+  var pt = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: vidhighHexToBytes(ivHex) }, key, vidhighHexToBytes(hexCt));
+  return new TextDecoder().decode(pt);
+}
+
+/**
+ * Morencius / VidHigh: embed → redirect a vidhigh-player.com/{slug}
+ * → AES encrypt slug → GET /api/stream/tracking?c=... → header x-tracking (HLS).
+ */
+async function resolveMorenciusVidhigh(embedUrl, origin) {
+  var headersNav = {
+    'User-Agent': HEADERS['User-Agent'],
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'es-MX,es;q=0.9,en;q=0.8',
+    Referer: 'https://morencius.com/',
+    'Upgrade-Insecure-Requests': '1'
+  };
+  var res = await fetchWithTimeout(embedUrl, { headers: headersNav, redirect: 'follow' }, 15000);
+  var finalUrl = res.url || embedUrl;
+  var html = await res.text();
+  if (!res.ok && res.status !== 403) {
+    // seguir aunque 403 a veces; si hay Location ya se siguió
+  }
+
+  // slug del player final: https://vidhigh-player.com/VSo1f1oTMcU
+  var host = 'vidhigh-player.com';
+  var slug = '';
+  try {
+    var uFinal = new URL(finalUrl);
+    host = uFinal.hostname || host;
+    slug = uFinal.pathname.replace(/^\/+|\/+$/g, '').split('/')[0];
+  } catch (e0) {}
+  if (!slug || /embed/i.test(slug)) {
+    // intentar extraer de HTML / scripts
+    var mSlug = String(html || '').match(/vidhigh-(?:player|embed|stream)\.com\/([A-Za-z0-9_-]{6,})/i);
+    if (mSlug) {
+      slug = mSlug[1];
+      host = (String(html).match(/(vidhigh-(?:player|embed|stream)\.com)/i) || [])[1] || host;
+    }
+  }
+  if (!slug) {
+    // fallback: id del embed original
+    slug = extractIdGeneric(embedUrl, [
+      /\/embed\/([A-Za-z0-9_-]+)/i,
+      /\/(?:e|v|f)\/([A-Za-z0-9_-]+)/i,
+      /\/([A-Za-z0-9_-]{8,})(?:\.html)?(?:\?|$)/
+    ]);
+  }
+  if (!slug) throw new Error('Morencius/VidHigh: no se obtuvo slug del player');
+
+  // Preferir hosts del __PRV_AH si aparecen
+  var hostsTry = [host, 'vidhigh-player.com', 'vidhigh-embed.com', 'vidhigh-stream.com'];
+  var mAh = String(html || '').match(/__PRV_AH\s*=\s*(\{[\s\S]*?\})\s*;/);
+  if (mAh) {
+    try {
+      var ah = JSON.parse(mAh[1].replace(/(\w+):/g, '"$1":').replace(/'/g, '"'));
+      if (ah && Array.isArray(ah.h)) {
+        for (var hi = 0; hi < ah.h.length; hi++) {
+          if (hostsTry.indexOf(ah.h[hi]) === -1) hostsTry.unshift(ah.h[hi]);
+        }
+      }
+    } catch (eAh) {}
+  }
+  // unique
+  var seenH = Object.create(null);
+  hostsTry = hostsTry.filter(function (h) {
+    if (!h || seenH[h]) return false;
+    seenH[h] = 1;
+    return true;
+  });
+
+  var streamObj = null;
+  var usedHost = host;
+  var lastErr = null;
+  for (var hi2 = 0; hi2 < hostsTry.length; hi2++) {
+    usedHost = hostsTry[hi2];
+    try {
+      // calentar página del player (cookies / same-origin)
+      try {
+        await fetchWithTimeout('https://' + usedHost + '/' + slug, {
+          headers: Object.assign({}, headersNav, {
+            Referer: embedUrl,
+            Origin: 'https://' + usedHost
+          }),
+          redirect: 'follow'
+        }, 12000).then(function (r) { return r.text(); }).catch(function () {});
+      } catch (eWarm) {}
+
+      var token = await vidhighAesEncrypt(slug, usedHost);
+      var trackUrl =
+        'https://' + usedHost + '/api/stream/tracking?c=' + encodeURIComponent(token) + '&transport=body';
+      var tr = await fetchWithTimeout(trackUrl, {
+        headers: {
+          'User-Agent': HEADERS['User-Agent'],
+          Accept: 'application/json, text/plain, */*',
+          Referer: 'https://' + usedHost + '/' + slug,
+          Origin: 'https://' + usedHost
+        },
+        redirect: 'follow'
+      }, 15000);
+      var xTrack = tr.headers.get('x-tracking') || tr.headers.get('X-Tracking');
+      if (!xTrack && tr.ok) {
+        try {
+          var j = await tr.json();
+          if (j && j.tracking) xTrack = j.tracking;
+        } catch (eJ) {}
+      }
+      if (!xTrack) {
+        lastErr = 'sin x-tracking (HTTP ' + tr.status + ') en ' + usedHost;
+        continue;
+      }
+      var plain = await vidhighAesDecrypt(String(xTrack).trim(), usedHost);
+      var parsed = JSON.parse(plain);
+      streamObj = (parsed && parsed.stream) ? parsed.stream : parsed;
+      if (streamObj && (streamObj.hls || streamObj.tiktok || streamObj.tiktok_alt || streamObj.direct)) break;
+      lastErr = 'tracking sin fuentes HLS en ' + usedHost;
+      streamObj = null;
+    } catch (eTry) {
+      lastErr = eTry.message || String(eTry);
+    }
+  }
+  if (!streamObj) throw new Error('Morencius/VidHigh: ' + (lastErr || 'no stream'));
+
+  var urls = [];
+  ['hls', 'tiktok', 'tiktok_alt', 'direct'].forEach(function (k) {
+    if (streamObj[k] && urls.indexOf(streamObj[k]) === -1) urls.push(streamObj[k]);
+  });
+  if (!urls.length) throw new Error('Morencius/VidHigh: tracking OK pero sin URLs');
+
+  // Preferir hls CDN externo, luego tiktok del propio host
+  function scoreMh(u) {
+    var s = 0;
+    var su = String(u);
+    if (/\.m3u8(\?|$)/i.test(su) || /master\.txt/i.test(su)) s += 100;
+    if (/\/play\//i.test(su) && !/play-tt/i.test(su)) s += 40;
+    if (/westlight|s3\./i.test(su)) s += 30;
+    if (/tiktok|play-tt/i.test(su)) s += 10;
+    if (/agithethe|ads?/i.test(su)) s -= 100;
+    return s;
+  }
+  urls.sort(function (a, b) { return scoreMh(b) - scoreMh(a); });
+  var master = urls[0];
+  var refVh = 'https://' + usedHost + '/';
+  var out = {
+    success: true,
+    provider: 'morencius',
+    source: embedUrl,
+    resolved_embed: 'https://' + usedHost + '/' + slug,
+    type: 'hls',
+    url: master,
+    master: master,
+    all_sources: urls,
+    headers: {
+      Referer: refVh,
+      Origin: 'https://' + usedHost,
+      'User-Agent': HEADERS['User-Agent']
+    }
+  };
+  if (origin && master) {
+    out.proxy_url = (typeof proxyUrlFor === 'function')
+      ? proxyUrlFor(origin, master, refVh)
+      : (origin + '/proxy?url=' + encodeURIComponent(master) + '&ref=' + encodeURIComponent(refVh));
+    out.proxy_master = out.proxy_url;
+    out.play_url = out.proxy_url;
+  }
+  return out;
+}
+
 async function resolveVidhideEmbed(embedUrl, origin) {
-  var got = await fetchEmbedHtmlCandidates(
-    embedUrl,
-    VIDHIDE_MIRRORS,
-    ['/v/{id}', '/f/{id}', '/e/{id}', '/embed-{id}.html'],
-    'https://vidhidepro.com/'
-  );
+  // Morencius / VidHigh: API tracking cifrada (no packer en HTML)
+  if (/morencius|moricios|dramiyos|vidhigh-(?:player|embed|stream)/i.test(String(embedUrl || ''))) {
+    return await resolveMorenciusVidhigh(embedUrl, origin);
+  }
+
+  // Vidhide clásico (packer)
+  var got;
+  try {
+    got = await fetchEmbedHtmlCandidates(
+      embedUrl,
+      VIDHIDE_MIRRORS.filter(function (h) { return !/morencius|moricios|dramiyos|vidhigh/i.test(h); }),
+      ['/v/{id}', '/f/{id}', '/e/{id}', '/embed/{id}', '/embed-{id}.html'],
+      'https://vidhidepro.com/'
+    );
+  } catch (eFetch) {
+    // último intento: URL original
+    try {
+      var res0 = await fetchWithTimeout(embedUrl, {
+        headers: {
+          'User-Agent': HEADERS['User-Agent'],
+          Accept: HEADERS['Accept'],
+          Referer: 'https://vidhidepro.com/'
+        },
+        redirect: 'follow'
+      }, 12000);
+      var html0 = await res0.text();
+      if (res0.ok && html0 && html0.length > 400) {
+        got = { html: html0, used: res0.url || embedUrl, host: (new URL(res0.url || embedUrl)).hostname };
+      } else {
+        throw eFetch;
+      }
+    } catch (e0) {
+      throw eFetch;
+    }
+  }
   var urls = [];
   try {
     var decoded = unpackPacker(got.html);
@@ -3765,18 +4020,18 @@ async function resolveVidhideEmbed(embedUrl, origin) {
     master: master,
     all_sources: urls
   };
-  var refVh = 'https://morencius.com/';
+  var refVh = 'https://vidhidepro.com/';
   try {
-    if (embedUrl) refVh = new URL(embedUrl).origin + '/';
-    else if (got.used) refVh = new URL(got.used).origin + '/';
+    if (got.used) refVh = new URL(got.used).origin + '/';
+    else if (embedUrl) refVh = new URL(embedUrl).origin + '/';
   } catch (eV) {}
+  out.headers = { Referer: refVh, Origin: refVh.replace(/\/$/, ''), 'User-Agent': HEADERS['User-Agent'] };
   if (origin && master) {
     out.proxy_url = (typeof proxyUrlFor === 'function')
       ? proxyUrlFor(origin, master, refVh)
       : (origin + '/proxy?url=' + encodeURIComponent(master) + '&ref=' + encodeURIComponent(refVh));
     out.proxy_master = out.proxy_url;
     out.play_url = out.proxy_url;
-    out.headers = { Referer: refVh, Origin: refVh.replace(/\/$/, '') };;
   }
   return out;
 }
@@ -4218,12 +4473,14 @@ function detectarProviderEmbedFull(u) {
       u.indexOf('swhoi') !== -1 || u.indexOf('obeywish') !== -1 || u.indexOf('streamwish.') !== -1) {
     return 'streamwish';
   }
-  // Vidhide / Filelions mirrors
+  // Vidhide / Filelions / Morencius / VidHigh mirrors
   if (u.indexOf('vidhide') !== -1 || u.indexOf('earnvids') !== -1 ||
       u.indexOf('callistanise') !== -1 || u.indexOf('smoothpre') !== -1 ||
       u.indexOf('filelions') !== -1 || u.indexOf('vidhidepre') !== -1 ||
       u.indexOf('vidhidepro') !== -1 || u.indexOf('vidhideplus') !== -1 ||
-      u.indexOf('lulustream') !== -1 || u.indexOf('luluvdo') !== -1) {
+      u.indexOf('lulustream') !== -1 || u.indexOf('luluvdo') !== -1 ||
+      u.indexOf('morencius') !== -1 || u.indexOf('moricios') !== -1 ||
+      u.indexOf('dramiyos') !== -1 || u.indexOf('vidhigh') !== -1) {
     return 'vidhide';
   }
   // VOE mirrors
@@ -4247,7 +4504,9 @@ function detectarProviderPorServidor(servidor) {
   if (s.indexOf('vimeos') !== -1) return 'vimeos';
   if (s.indexOf('streamwish') !== -1 || s.indexOf('wish') !== -1) return 'streamwish';
   if (s.indexOf('vidhide') !== -1 || s.indexOf('filelions') !== -1 ||
-      s.indexOf('callistanise') !== -1 || s.indexOf('lulu') !== -1) return 'vidhide';
+      s.indexOf('callistanise') !== -1 || s.indexOf('lulu') !== -1 ||
+      s.indexOf('morencius') !== -1 || s.indexOf('moricios') !== -1 ||
+      s.indexOf('dramiyos') !== -1 || s.indexOf('vidhigh') !== -1) return 'vidhide';
   if (s.indexOf('voe') !== -1) return 'voe';
   if (s.indexOf('goodstream') !== -1) return 'goodstream';
   if (s.indexOf('uqload') !== -1) return 'uqload';
@@ -4267,7 +4526,7 @@ async function resolveByProvider(embedUrl, provider, origin) {
   }
   var resolved;
   if (provider === 'streamwish') resolved = await resolveStreamwishEmbed(embedUrl, origin);
-  else if (provider === 'vidhide') resolved = await resolveVidhideEmbed(embedUrl, origin);
+  else if (provider === 'vidhide' || provider === 'morencius' || provider === 'moricios' || provider === 'vidhigh') resolved = await resolveVidhideEmbed(embedUrl, origin);
   else if (provider === 'goodstream') resolved = await resolveGoodstreamEmbed(embedUrl, origin);
   else if (provider === 'voe') resolved = await resolveVoeEmbed(embedUrl, origin);
   else if (provider === 'vimeos') resolved = await resolveVimeosEmbed(embedUrl, origin);
