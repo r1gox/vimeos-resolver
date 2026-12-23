@@ -4656,7 +4656,11 @@ async function buildProviderRichResponse(embedUrl, origin, forceProvider) {
     }
   }
 
-    // Agregar master con audio como opción adicional SOLO para Morencius
+    // El embed vidhigh-embed ofrece variantes sin audio y master con audio.
+  // Aplicar etiquetas y orden especial SOLO a ese host; no alterar otros providers.
+  var isVidhighEmbed = /https?:\/\/(?:www\.)?vidhigh-embed\.com(?:[/:?#]|$)/i.test(String(embedUrl || ''));
+
+  // Mantener el comportamiento previo de master con audio para los mirrors compatibles.
   var isMorencius = /^(morencius|moricios|vidhigh|vidhide)$/i.test(
     String(base.provider || provider || '')
   );
@@ -4674,18 +4678,40 @@ async function buildProviderRichResponse(embedUrl, origin, forceProvider) {
     }
 
     if (audioMaster && /master\.txt(\?|$)/i.test(String(audioMaster))) {
+      // En este host las variantes individuales son las pistas sin audio.
+      if (isVidhighEmbed) {
+        for (var vi = 0; vi < qualities.length; vi++) {
+          if (qualities[vi].url !== audioMaster && !/sin audio/i.test(String(qualities[vi].quality || ''))) {
+            qualities[vi].quality = String(qualities[vi].quality || 'Calidad') + ' — Sin audio';
+          }
+        }
+      }
+
       var alreadyAdded = qualities.some(function (item) {
         return item.url === audioMaster;
       });
 
       if (!alreadyAdded) {
-        qualities.push({
+        var audioOption = {
           quality: 'Auto (con audio)',
           resolution: null,
           bandwidth: null,
           url: audioMaster,
           proxy_url: proxyUrlFor(origin, audioMaster, referer)
-        });
+        };
+        // Solo vidhigh-embed: Auto primero. Los demás conservan el orden original.
+        if (isVidhighEmbed) qualities.unshift(audioOption);
+        else qualities.push(audioOption);
+      } else if (isVidhighEmbed) {
+        // Si ya existía, mover Auto al primer lugar sin duplicarlo.
+        for (var ai = 0; ai < qualities.length; ai++) {
+          if (qualities[ai].url === audioMaster) {
+            var existingAudio = qualities.splice(ai, 1)[0];
+            existingAudio.quality = 'Auto (con audio)';
+            qualities.unshift(existingAudio);
+            break;
+          }
+        }
       }
     }
   }
