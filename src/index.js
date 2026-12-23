@@ -4658,7 +4658,10 @@ async function buildProviderRichResponse(embedUrl, origin, forceProvider) {
 
     // El embed vidhigh-embed ofrece variantes sin audio y master con audio.
   // Aplicar etiquetas y orden especial SOLO a ese host; no alterar otros providers.
-  var isVidhighEmbed = /https?:\/\/(?:www\.)?vidhigh-embed\.com(?:[/:?#]|$)/i.test(String(embedUrl || ''));
+  // Caso puntual: Morencius redirige internamente a Vidhigh; el host real está en resolved_embed.
+  // No aplicar esta presentación a otros providers ni a otros embeds de Morencius.
+  var isVidhighEmbed = /^(morencius|moricios)$/i.test(String(base.provider || provider || '')) &&
+    /https?:\/\/(?:www\.)?vidhigh-embed\.com(?:[/:?#]|$)/i.test(String(base.resolved_embed || ''));
 
   // Mantener el comportamiento previo de master con audio para los mirrors compatibles.
   var isMorencius = /^(morencius|moricios|vidhigh|vidhide)$/i.test(
